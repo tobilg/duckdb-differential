@@ -51,6 +51,7 @@ SUITES = [
     ('local_pools.py', [], {}),
     ('write_path.py', [], {}),
     ('sql_surface.py', [], {}),
+    ('capi_v2.py', [], {}),
     ('time_travel.py', [], {}),
     ('import_native.py', [], {}),
     ('cancellation.py', [], {}),

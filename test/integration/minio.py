@@ -96,6 +96,7 @@ with tempfile.TemporaryDirectory(prefix='differential-minio-suites-') as tmp, mi
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_resources.py'),endpoint,tmp],env=env,check=True,timeout=240)
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_tiering.py'),endpoint,tmp],env=env,check=True,timeout=300)
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_heads.py'),endpoint,tmp],env=env,check=True,timeout=600)
+    subprocess.run([sys.executable,str(ROOT/'test/integration/s3_capi_v2.py'),endpoint,tmp],env=env,check=True,timeout=300)
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_gc.py'),endpoint,tmp],env=env,check=True,timeout=900)
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_layout.py'),endpoint,tmp],env=env,check=True,timeout=600)
     subprocess.run([sys.executable,str(ROOT/'test/integration/s3_shared.py'),endpoint,tmp],env=env,check=True,timeout=900)

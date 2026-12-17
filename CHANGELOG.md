@@ -5,7 +5,13 @@ All notable changes to the DuckDB differential extension are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.1] - 2026-12-17
+
+### Added
+
+- Integration suites for host applications on DuckDB's v2 C API (`capi_v2.py`, and `s3_capi_v2.py` on
+  MinIO): SQL through a v2 connection, and local and S3 databases attached with
+  `duckdb_v2_instance_attach`, which skips the SQL planner and passes every option as text.
 
 ### Changed
 

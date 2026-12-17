@@ -5,7 +5,7 @@ license: MIT
 compatibility: DuckDB 2.0.1 on Linux (amd64, arm64) or macOS (arm64). S3 features need network access and an existing bucket.
 metadata:
   author: tobilg
-  version: "1.1.0"
+  version: "1.1.1"
   repository: https://github.com/tobilg/duckdb-differential
 ---
 
