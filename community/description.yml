@@ -14,7 +14,7 @@ extension:
 
 repo:
   github: tobilg/duckdb-differential
-  ref: 43203569f46b3a7f0c3a88fa8b4c34a50052ceb0
+  ref: 8531034ff3c6de6bce54d40f89ed6ee6d0464942
 
 docs:
   hello_world: |
