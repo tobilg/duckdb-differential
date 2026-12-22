@@ -2528,7 +2528,7 @@ uint64_t Store::ShipSequence() {
     return sequence;
 }
 uint64_t Store::ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known,
-                              ShipSink &sink) {
+                              ShipSink &sink, const std::string &base) {
     uint64_t sequence = 0;
     WithReader([&](Reader &reader) {
         sink.Reset();
@@ -2575,11 +2575,21 @@ uint64_t Store::ReadShipDelta(const std::string &group_key, const std::map<std::
                     if (uint64_t(q.Int(0)) < count)
                         wanted.insert(uint64_t(q.Int(0)));
             }
+            const bool based = !base.empty() && file.name == group_key;
             Query extent(reader.db, reader.Statement("SELECT object FROM extents WHERE file=? AND chunk=?"));
+            Query before(reader.db, reader.Statement("SELECT e.object FROM root_pages r JOIN page_entries e ON "
+                                                     "e.page=r.page WHERE r.root=? AND r.page_no=? AND e.slot=?"));
             for (auto chunk : wanted) {
                 extent.Int(1, file.id).Int(2, int64_t(chunk));
                 std::string hash = extent.Step() ? extent.Text(0) : "";
                 sqlite3_reset(extent.s);
+                if (based) {
+                    before.Text(1, base).Int(2, int64_t(chunk / PAGE_CHUNKS)).Int(3, int64_t(chunk % PAGE_CHUNKS));
+                    bool same = hash == (before.Step() ? before.Text(0) : "");
+                    sqlite3_reset(before.s);
+                    if (same)
+                        continue;
+                }
                 if (full && hash.empty())
                     continue; // a whole file lists its holes implicitly
                 sink.Chunk(file, chunk, hash, hash.empty() ? nullptr : ObjectBytes(reader, hash, ""));
