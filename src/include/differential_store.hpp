@@ -187,6 +187,8 @@ class Store {
     // Forget the group's changes up to `sequence` (they are shipped).
     void AckShipped(const std::string &group_key, uint64_t sequence);
     uint64_t ShipSequence();
+    // Whether some objects may be stored only in S3 (once true, it stays so while the store is open).
+    bool HasRemoteObjects() const { return remote_objects; }
     // Forget the process-wide verified chunk cache and every store's cached locations and maps
     // (tests that corrupt stored bytes).
     static void DropCaches();

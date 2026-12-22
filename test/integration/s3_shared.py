@@ -129,12 +129,12 @@ for repository, setting in (('ahead', ''), ('no-ahead', 'SET enable_external_fil
     assert rows[1] == rows[3] == [{'n': 200000 * 64}], rows
     scans[repository] = (second['s3_get_calls'] - first['s3_get_calls'], third['s3_get_calls'] - second['s3_get_calls'],
                          second['local_remote_object_ahead_bytes'] - first['local_remote_object_ahead_bytes'])
-(gets, again, ahead), (plain_gets, plain_again, plain_ahead) = scans['ahead'], scans['no-ahead']
-assert ahead > 0 and plain_ahead == 0, scans
-assert gets * 2 <= plain_gets, scans  # read-ahead: fewer, larger range requests
-assert again == 0, scans  # the second scan is served by DuckDB's external file cache
-passed(f'a writer reading its base from S3 reads ahead: a cold scan takes {gets} GETs instead of {plain_gets}, '
-       'and the next scan none (DuckDB external file cache); without a cache to keep it, no read-ahead')
+(gets, again, _), (plain_gets, plain_again, _) = scans['ahead'], scans['no-ahead']
+# DuckDB prefetches whole row groups of a file it is told is remote, with or without a cache to keep them.
+assert max(gets, plain_gets) <= 6, scans  # a few large range requests, not one per block
+assert again == plain_again == 0, scans  # the second scan is served from memory
+passed(f'a writer reading its base from S3 prefetches: a cold scan takes {gets} GETs ({plain_gets} without the '
+       'external file cache), and the next scan none')
 
 # --- Optimistic head updates -----------------------------------------------------------------
 run('a', LOCAL + "UPDATE team.t SET v = 'a2' WHERE id = 1;")  # local change, not yet a snapshot
