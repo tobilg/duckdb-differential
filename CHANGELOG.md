@@ -5,6 +5,13 @@ All notable changes to the DuckDB differential extension are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Scans of a writable branch whose data is only in S3 (a recovered branch, or a joined shared database)
+  use DuckDB's native block prefetch, as attached exports do.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added

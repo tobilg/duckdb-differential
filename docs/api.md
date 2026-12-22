@@ -483,8 +483,9 @@ a longer follow interval saves only polling, not epoch reads.
 
 S3 export handles enable DuckDB's native block prefetch with the default
 `storage_block_prefetch = 'REMOTE_ONLY'`. `SET storage_block_prefetch = 'NEVER'` disables
-that layer; the extension's own cache-backed read-ahead remains separate. Local handles
-retain DuckDB's local prefetch behavior.
+that layer; the extension's own cache-backed read-ahead remains separate. A writable branch does the
+same while its repository has data that is stored only in S3 (after joining a shared database or
+recovering a shipped branch); otherwise it retains DuckDB's local prefetch behavior.
 
 Reads of S3 data (exports, branch heads, evicted snapshots) are cached at three levels:
 

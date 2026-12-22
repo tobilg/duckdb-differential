@@ -176,9 +176,12 @@ class DurableFileSystem : public FileSystem {
     string GetName() const override { return "differential_durable"; }
     bool CanHandleFile(const string &uri) override { return uri.rfind("diff:", 0) == 0; }
     bool CanSeek() override { return true; }
-    // DuckDB's REMOTE_ONLY block prefetch uses this classification. Only export
-    // handles are wholly remote; local files and mutable overlays retain local behavior.
-    bool OnDiskFile(FileHandle &h) override { return !H(h).remote && !H(h).follow; }
+    // DuckDB's REMOTE_ONLY block prefetch uses this classification: exports and followers are remote,
+    // and so is a live file while objects of its store may be only in S3 (a recovered or joined
+    // database), whose scans would otherwise wait for one small range per thread at a time.
+    bool OnDiskFile(FileHandle &h) override {
+        return !H(h).remote && !H(h).follow && !(H(h).store && H(h).store->HasRemoteObjects());
+    }
     bool IsPathAbsolute(const string &) override { return true; }
     string PathSeparator(const string &) override { return "/"; }
     string CanonicalizePath(const string &uri, optional_ptr<FileOpener> = nullptr) override {
