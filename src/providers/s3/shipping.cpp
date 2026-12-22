@@ -492,7 +492,7 @@ uint64_t Round(Control &control, Shipped &entry) {
         builder.group = main;
         std::shared_ptr<Pin> pin;
         int64_t redirect_chain = -1, redirect_epoch = -1;
-        std::string redirect_previous;
+        std::string redirect_previous, base_root;
         if (new_chain) {
             // A new chain above every chain in S3 (another repository may have shipped this branch
             // before, e.g. before a failover), based on the main file as published now.
@@ -509,6 +509,7 @@ uint64_t Round(Control &control, Shipped &entry) {
             uint64_t captured = 0;
             auto root = control.store->Capture(control.store->FileId(main), pin->id, captured);
             next.base = ExportBase(control, entry.provider, branch, root, [] {});
+            base_root = root.id;
             next.epoch = 0;
             next.hash.clear();
             next.bytes = 0;
@@ -517,7 +518,7 @@ uint64_t Round(Control &control, Shipped &entry) {
         } else
             next.epoch = state.epoch + 1;
         try {
-            next.sequence = control.store->ReadShipDelta(main, next.known, builder);
+            next.sequence = control.store->ReadShipDelta(main, next.known, builder, base_root);
         } catch (const ChainFull &) {
             if (new_chain)
                 throw std::runtime_error("[differential:busy] A shipping epoch exceeds 256 MiB; checkpoint the "

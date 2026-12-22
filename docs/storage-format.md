@@ -730,7 +730,8 @@ pages as for any export, no commit record and no head), captured as an immutable
 the file's generation. Epoch 0 then carries the WAL files whole and the main file's changes since the
 base; every later epoch carries the changes since the previous epoch. A new chain starts after each
 completed DuckDB checkpoint (the WAL is short then), after 256 epochs, after 64 MiB of epoch data, or
-when one epoch would exceed 256 MiB. Its number is above every chain of the branch in S3 (one LIST),
+when one epoch would exceed 256 MiB: changed main-file chunks then travel in the new base, which has
+no such limit. Its number is above every chain of the branch in S3 (one LIST),
 so a failover continues in a newer chain. The superseded chain then ends with a **redirect epoch**
 (`next <chain>`, no files) so followers move on without a listing.
 
@@ -760,7 +761,7 @@ payload <length>
 
 A `full` file replaces whatever the name held (a new file, e.g. a WAL replaced by renaming its
 recovery file); a `delta` file changes its size to `<size>` and then its listed chunks, or its bytes
-from the tail offset on. Chunks carry their whole 262144-byte object (identity `sha256`); a chunk
+from the tail offset on. Epoch 0 leaves out the chunks that are identical in its base. Chunks carry their whole 262144-byte object (identity `sha256`); a chunk
 that a truncation shortened ships with its tail zeroed, as the store keeps it. Readers verify the
 object against the SHA-256 recorded at upload, each inline item against its own hash, the
 `previous` link and that the numbers match the key.
