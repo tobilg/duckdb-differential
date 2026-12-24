@@ -18,6 +18,7 @@
 // collection could delete it. Repositories whose live files read objects only from S3 (shared
 // writers' base snapshots) copy objects of condemned packs locally when they learn the record.
 #include "s3_internal.hpp"
+#include "differential_hooks.hpp"
 #include "differential_s3.hpp"
 #include <openssl/evp.h>
 #include <algorithm>
@@ -311,8 +312,9 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::string> root_list(roots.begin(), roots.end());
     ParallelTasks(root_list.size(), width, [&](size_t i) {
         auto &key = root_list[i];
-        if (!data.count(key))
-            return; // never uploaded completely; nothing to keep
+        // Not in the inventory: uploaded since, or never completely.
+        if (!data.count(key) && !provider->TryHead(key))
+            return;
         auto pages = pages_of(key);
         std::lock_guard<std::mutex> guard(mutex);
         for (auto &page : pages)
@@ -321,7 +323,7 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::pair<std::string, uint64_t>> index_list(indexes.begin(), indexes.end());
     ParallelTasks(index_list.size(), width, [&](size_t i) {
         auto &key = index_list[i].first;
-        if (!data.count(key))
+        if (!data.count(key) && !provider->TryHead(key))
             return;
         auto packs = packs_of(key, index_list[i].second);
         std::lock_guard<std::mutex> guard(mutex);
@@ -337,7 +339,9 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
             ++result.live_objects;
             continue;
         }
-        if (object.second.modified >= older_than)
+        // A superseded chain is no upload in progress. Its epochs are condemned no later than its
+        // base's packs, so a chain that still has its first epoch can be recovered.
+        if (object.second.modified >= older_than && DataKind(object.first) != Kind::Log)
             continue;
         unreachable.push_back(object.first);
         result.unreachable_bytes += int64_t(object.second.size);
@@ -390,14 +394,20 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
         return result;
     // Descriptors first, then index pages, then packs: a partial run never leaves a descriptor
     // whose pages are gone while it was still deletable on its own.
-    for (auto kind : {Kind::Log, Kind::Descriptor, Kind::Index, Kind::Pack}) {
-        std::vector<std::string> batch;
-        for (auto &key : deletable)
-            if (DataKind(key) == kind)
-                batch.push_back(key);
+    // Of a chain, the first epoch goes first: one that still has it is whole (recovery as of a time).
+    auto first_epoch = [](const std::string &key) { return HashOf(key) == "9999999999"; };
+    std::vector<std::vector<std::string>> batches(5);
+    for (auto &key : deletable) {
+        auto kind = DataKind(key);
+        batches[kind == Kind::Log ? (first_epoch(key) ? 0 : 1) : kind == Kind::Descriptor ? 2 : kind == Kind::Index ? 3 : 4]
+            .push_back(key);
+    }
+    for (auto &batch : batches) {
         ParallelTasks(batch.size(), width, [&](size_t i) { provider->DeleteImmutable(batch[i]); });
         control.ForgetRemoteObjects(provider_id, batch);
         deleted_objects += batch.size();
+        if (&batch == &batches.front())
+            Failpoint("DIFFERENTIAL_CONTROL_CRASH", "collected_first_epochs");
     }
     deleted_bytes += uint64_t(result.deleted_bytes);
     // Condemn the newly unreachable objects; the records' S3 times start their grace periods.

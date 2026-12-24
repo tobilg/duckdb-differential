@@ -993,7 +993,7 @@ SELECT database_id FROM differential_recover_export('s3://my-bucket/lake/descrip
 
 ```sql
 differential_recover_branch(location VARCHAR, name VARCHAR, <S3 option parameters>, same_identity => BOOLEAN,
-                            request_id => VARCHAR)
+                            as_of => TIMESTAMPTZ, request_id => VARCHAR)
 ```
 
 Recovers the newest shipped state of a branch ([WAL shipping](#wal-shipping)) from
@@ -1008,6 +1008,7 @@ location.
 | `location` | VARCHAR | | Branch path: `s3://bucket/prefix/heads/<database>[/<uuid>][/<branch>]` (branch `main` by default). |
 | `name` | VARCHAR | | New database name. |
 | `same_identity` | BOOLEAN | `false` | Keep the original database and branch identities: a failover of the writer. Turn shipping on again with `SHIP_WAL`; it continues in a newer chain. A repository still shipping the branch then gets `head_conflict`. |
+| `as_of` | TIMESTAMPTZ | newest | Recover the last state shipped at or before this time, by the clocks of its writers. Only into a new database: refused with `same_identity`. States of superseded chains last until [remote collection](#differential_cleanup_remote_files) deletes them; an earlier time is refused with `[differential:not_found]`, which names the earliest state left. |
 | S3 options | | | See [S3 option parameters](#s3-option-parameters). |
 | `request_id` | VARCHAR | | A repeated request returns the database recovered under `name`. |
 
@@ -1017,6 +1018,7 @@ location.
 | `branch_id`, `branch_name` | VARCHAR | Its branch. |
 | `shipped_chain`, `shipped_epoch` | BIGINT | The newest epoch applied. |
 | `uri` | VARCHAR | Internal URI of the branch. |
+| `shipped_at` | TIMESTAMPTZ | When the recovered state was shipped; NULL for a repeated request. |
 
 ```sql
 -- recovery
@@ -1125,8 +1127,9 @@ automatically. Data is reachable from branch heads and from snapshots without an
 (see [differential_expire_snapshots](#differential_expire_snapshots)), and from this repository's
 retained exports and objects it reads only from S3. Collection works in two phases, so it never
 races an export:
-1. unreachable packs, index pages and descriptors last modified before `older_than` are
-   *condemned* (recorded under `gc/condemned/`); exports stop referencing them at once;
+1. unreachable packs, index pages and descriptors last modified before `older_than`, and every
+   superseded shipping chain, are *condemned* (recorded under `gc/condemned/`); exports stop
+   referencing them at once;
 2. a later run deletes what was condemned before `older_than` and is still unreachable.
 
 So data is deleted one grace period after it became unreachable at the earliest: run it

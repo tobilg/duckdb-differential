@@ -683,8 +683,8 @@ export into it, because index pages reference packs of any database there.
   the epochs of each shipped branch's newest chain and the base descriptor its epoch 0 names.
 - **Mark.** Root descriptors, their index pages (`<pool>indexes/<page>`), and the packs those pages
   list.
-- **Phase 1, condemn.** Packs, index pages, descriptors and shipping epochs that are unreachable and last modified
-  before the cutoff are written to records `gc/condemned/<20-digit microseconds>-<sha256>`
+- **Phase 1, condemn.** Shipping epochs of superseded chains, and packs, index pages and descriptors that
+  are unreachable and last modified before the cutoff, are written to records `gc/condemned/<20-digit microseconds>-<sha256>`
   (create-only, named by their content's SHA-256, at most 8000 keys each):
   ```
   differential-condemned-v1
@@ -694,7 +694,8 @@ export into it, because index pages reference packs of any database there.
 - **Phase 2, delete.** A later run deletes objects condemned by a record whose S3 LastModified is
   before its cutoff and that are still unreachable: shipping epochs of superseded chains; packs;
   index pages all of whose packs are so condemned; descriptors with such a page or a page that no
-  longer exists. Epochs go first, then descriptors, then index pages, then packs.
+  longer exists. Epochs go first, then descriptors, then index pages, then packs. Of the epochs, those
+  that start a chain go first, so a chain with its epoch 0 is whole and so is its base.
 
 References of immutable objects are cached (`remote_index_packs`, `remote_descriptor_pages`,
 `remote_commit_descriptors`), so a collection reads only branch heads and objects new since the
@@ -776,7 +777,11 @@ includes it (`[differential:ship_failed]` when it cannot be shipped; the commit 
 **Recovery** (`differential_recover_branch`) lists the newest epoch of the branch (`LIST` max-keys 1
 under its incarnation; the newest-shipping incarnation when the name was reused), reads the chain from
 epoch 0 while epochs follow consecutively, imports the base map as S3-only objects and applies the
-epochs to the new database's files.
+epochs to the new database's files. With `as_of` it lists all epochs of the branch name instead and
+finds the newest chain whose epoch 0 has a `published_at` at or before that time (a binary search),
+then applies its epochs up to that time. Chains count from the newest one down to the first that
+lacks epoch 0 or whose number is missing: what is older was collected. Finally it learns the
+condemnation records, which copies data of the recovered state out of condemned packs.
 
 **Followers** (`FOLLOW true`) keep an in-memory image of base plus applied epochs, served read-only as
 `diff://follow/<id>` (main file: changed chunks over the base export; WAL files from memory). A state
