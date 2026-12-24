@@ -89,6 +89,17 @@ SELECT current_setting('differential_auto_gc'), current_setting('differential_sn
 ----
 true	false	false
 
+# Local syncs are on by default; NULL is not a mode
+query I
+SELECT current_setting('differential_local_sync')
+----
+true
+
+statement error
+SET differential_local_sync = NULL
+----
+cannot be NULL
+
 # Parallel S3 requests per process: 16 by default, 1 to 64
 query I
 SELECT current_setting('differential_s3_max_requests')

@@ -82,6 +82,7 @@ The full reference is [docs/api.md](docs/api.md).
 | `differential_auto_gc` | `true` | Collect unreferenced data in small background steps after checkpoints. |
 | `differential_snapshot_on_checkpoint` | `false` | Publish every changed checkpoint as a snapshot. |
 | `differential_repository_shared` | `false` | Create the repository for several local users (group-writable). Only applies when the repository is created. |
+| `differential_local_sync` | `true` | `false` creates a repository that never syncs its local files: commits are durable in S3 only (`SHIP_WAL 'sync'`), and it cannot be used after a host restart. See [local syncs](docs/durability-and-recovery.md#repositories-without-local-syncs). |
 | `differential_s3_max_requests` | `16` | Parallel S3 requests per process (1–64). Measure your link with `benchmarks/s3_throughput.py`. |
 | `differential_group_commit` | `true` | Concurrent commits of different databases share one durable transaction and sync. |
 | `differential_export_verification` | `'checksum'` | `'read_back'` also downloads and hashes every uploaded object (for S3-compatible services that ignore upload checksums). |

@@ -6,7 +6,8 @@ refused with `[differential:incompatible_format]`; there are no migrations:
 
 | Component | Format identifier |
 | --- | --- |
-| Local store (`engine.sqlite`, `PRAGMA user_version`) | 2 |
+| Local store (`engine.sqlite`, `PRAGMA user_version`) | 2, or 3 in a repository without local syncs |
+| Unsynced marker (`unsynced`) | `differential-unsynced-v1` |
 | Control metadata (`control_format.version`) | 1 |
 | Manifest page / root identity | `differential-page-v1` / `differential-manifest-v1` |
 | Segment record (write journal and local payload) | `DSG2` |
@@ -84,6 +85,7 @@ payload pools. Modes are set explicitly, so the process umask cannot narrow them
 ```
 <repository>/
 ├── engine.sqlite (+ -wal, -shm)   metadata store (embedded SQLite, WAL mode)
+├── unsynced                       only with differential_local_sync = false: format line and the host's boot identity
 ├── journal/<16 hex>               active segments: one per file group and process (write journal and payload)
 ├── segments/<16 hex>              retired segments (payload only; collected when nothing references them)
 ├── pins/<uuid>                    lock file of each reader pin; locked while its process lives
@@ -114,7 +116,8 @@ Inside the store, logical files have names, never paths on disk:
 
 The metadata store is an embedded SQLite database, for the reasons in
 [architecture.md](architecture.md#why-sqlite-for-metadata): several processes share a
-repository, which a DuckDB catalog file does not allow. `engine.sqlite` has `application_id = 0x44494646` ("DIFF") and `user_version = 2`. It runs with
+repository, which a DuckDB catalog file does not allow. `engine.sqlite` has `application_id = 0x44494646` ("DIFF") and `user_version = 2` (3, with the same tables, in a repository created with
+`differential_local_sync = false`, which runs with `synchronous=OFF`). It runs with
 `journal_mode=WAL`, `synchronous=FULL` (`fsync`) and `auto_vacuum=INCREMENTAL`, with
 foreign keys enforced. The extension refuses unrelated SQLite files and unknown versions with
 `[differential:incompatible_format]`. One file holds two groups of tables.

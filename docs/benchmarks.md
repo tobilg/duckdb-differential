@@ -48,7 +48,9 @@ from where your readers run.
 `SHIP_WAL 'async'` adds change tracking to each commit and ships in the background, so it costs
 little at commit time. `SHIP_WAL 'sync'` makes every native sync wait for its epoch to reach S3,
 one PUT per commit, so commit latency includes an S3 round trip. Use `async` for bulk loads,
-and `sync` only where no acknowledged commit may be lost.
+and `sync` only where no acknowledged commit may be lost. In `sync` mode the local syncs come on top
+of that; `differential_local_sync = false` removes them. That matters most on network volumes and
+when several databases write at once.
 
 ## Merge costs
 

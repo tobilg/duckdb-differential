@@ -37,6 +37,7 @@ Named parameters accept both `=>` and `:=`.
 | `differential_export_verification` | `'checksum'` | How exports verify uploads: the S3 service checks each object's SHA-256 (`x-amz-checksum-sha256`), or `'read_back'` also downloads and hashes it (for S3-compatible services that ignore checksums). Process-wide. |
 | `differential_export_staging` | `'disk'` | Where exports stage objects before upload: files under `<repository>/staging/` (with the quota below), or `'memory'`, within the same byte budget per process. Process-wide. |
 | `differential_repository_shared` | `false` | Create the repository for several local users: setgid group-writable directories (`02770`) and files (`0660`) for the repository directory's group. Only applies when the repository is created (an existing private repository refuses it); users joining a shared repository need no setting. See [deployment.md](deployment.md#sharing-a-repository-between-local-users). |
+| `differential_local_sync` | `true` | `false` creates a repository that never syncs its local files, for writers whose commits wait for S3 anyway. Writable attachments then need `SHIP_WAL 'sync'`, and the repository is refused after a host restart. Only applies when the repository is created (an existing one that syncs refuses it); later sessions need no setting. See [durability-and-recovery.md](durability-and-recovery.md#repositories-without-local-syncs). |
 
 LOAD, SET, binding, PREPARE and plain EXPLAIN do not initialize a repository.
 `differential_status()` does not either.
@@ -380,7 +381,9 @@ SELECT branch_name, ship_wal, shipped_epoch, shipped_at, ship_pending FROM diffe
   chain's base). Losing the host loses what `ship_pending` shows as not yet shipped. Failures are
   retried in the background.
 - **`sync`**: a commit also waits for one PUT. Losing the host loses no acknowledged commit; if the
-  upload fails, the commit reports `[differential:ship_failed]` (it is durable locally).
+  upload fails, the commit reports `[differential:ship_failed]` (it is durable locally). On disks
+  where local syncs are slow, `differential_local_sync = false`
+  [drops them](durability-and-recovery.md#repositories-without-local-syncs).
 - **Recovery and failover.** `differential_recover_branch` rebuilds the branch on any host with
   bucket access; with `same_identity => true` that host continues the database, turns shipping on
   with `SHIP_WAL` and ships into a newer chain. A copy of the repository that still ships the same

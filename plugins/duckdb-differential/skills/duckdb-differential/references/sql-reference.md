@@ -58,6 +58,7 @@ test suite against MinIO (`test/integration/doc_examples.py`), except those mark
 | --- | --- | --- | --- |
 | `differential_repository` | VARCHAR | `$DIFFERENTIAL_STORE_ROOT`, else `~/.duckdb/differential` | Local repository root. Relative paths resolve against the working directory. Creates nothing; cannot change after first use in a DuckDB instance. Global. |
 | `differential_repository_shared` | BOOLEAN | `false` | Create the repository group-writable, for several local users. Only applies when the repository is created. Global. |
+| `differential_local_sync` | BOOLEAN | `true` | `false`: create the repository without syncs of its local files. Its writable attachments need `SHIP_WAL 'sync'`, and it is refused with `[differential:host_restarted]` once the host has restarted. Only applies when the repository is created. Global. |
 | `differential_auto_gc` | BOOLEAN | `true` | Run bounded garbage collection in the background after checkpoints. Read when a file is opened. |
 | `differential_snapshot_on_checkpoint` | BOOLEAN | `false` | Publish every completed checkpoint of a writable branch as a snapshot (`commit_message = 'checkpoint'`). Read when a file is opened. Shared databases do this by default (`PUBLISH_ON_CHECKPOINT`). |
 | `differential_remote_cache_size` | VARCHAR | `'0'` (off) | Size of the repository's disk cache for S3 data, in `memory_limit` syntax (`'4GB'`, `'512MiB'`). Global. |

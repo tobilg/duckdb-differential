@@ -76,19 +76,24 @@ struct Query {
 };
 // BEGIN IMMEDIATE on the authority connection. A non-durable transaction commits with
 // SQLite WAL synchronous=NORMAL: it survives process death and is made durable by the
-// next FULL commit, which syncs the shared WAL including earlier frames.
+// next FULL commit, which syncs the shared WAL including earlier frames. A connection that never
+// syncs (synchronous=OFF, differential_local_sync = false) keeps its level.
 struct Transaction {
     sqlite3 *db;
     const char *crash_variable;
-    bool done = false, durable;
+    bool done = false, lowered = false;
     explicit Transaction(sqlite3 *db, const char *crash_variable = "DIFFERENTIAL_CONTROL_CRASH",
                          bool durable = true)
-        : db(db), crash_variable(crash_variable), durable(durable) {
-        if (!durable)
+        : db(db), crash_variable(crash_variable) {
+        if (!durable) {
+            Query level(db, "PRAGMA synchronous");
+            lowered = level.Step() && level.Int(0) > 1;
+        }
+        if (lowered)
             Execute(db, "PRAGMA synchronous=NORMAL");
         if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
             auto error = SQLiteError(db);
-            if (!durable)
+            if (lowered)
                 sqlite3_exec(db, "PRAGMA synchronous=FULL", nullptr, nullptr, nullptr);
             throw std::runtime_error(error);
         }
@@ -99,14 +104,14 @@ struct Transaction {
         Failpoint(crash_variable, "before_commit");
         Execute(db, "COMMIT");
         done = true;
-        if (!durable)
+        if (lowered)
             Execute(db, "PRAGMA synchronous=FULL");
         Failpoint(crash_variable, "after_commit");
     }
     ~Transaction() {
         if (!done)
             sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
-        if (!done && !durable)
+        if (!done && lowered)
             sqlite3_exec(db, "PRAGMA synchronous=FULL", nullptr, nullptr, nullptr);
     }
 };
