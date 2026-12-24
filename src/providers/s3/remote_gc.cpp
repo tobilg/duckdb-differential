@@ -18,13 +18,18 @@
 // collection could delete it. Repositories whose live files read objects only from S3 (shared
 // writers' base snapshots) copy objects of condemned packs locally when they learn the record.
 #include "s3_internal.hpp"
+#include "differential_hooks.hpp"
 #include "differential_s3.hpp"
 #include <openssl/evp.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <thread>
 
 namespace differential {
 namespace {
@@ -195,6 +200,16 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     };
     ListAll(*provider, "descriptors/", add);
     ListAll(*provider, "dbs/", add);
+    if (auto gate = Hook("DIFFERENTIAL_TEST_COLLECT_GATE")) {
+        // Test builds: other writers publish between the inventory and the roots.
+        std::ofstream(std::string(gate) + ".entered") << "listed";
+        auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!std::filesystem::exists(std::string(gate) + ".release")) {
+            if (std::chrono::steady_clock::now() > end)
+                throw std::runtime_error("Collection test gate timed out");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
     // References of immutable objects read before (and those learned now, stored before deleting).
     auto cache = control.LoadRemoteReferences(provider_id);
     Control::RemoteReferences learned;
@@ -311,8 +326,9 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::string> root_list(roots.begin(), roots.end());
     ParallelTasks(root_list.size(), width, [&](size_t i) {
         auto &key = root_list[i];
-        if (!data.count(key))
-            return; // never uploaded completely; nothing to keep
+        // Not in the inventory: uploaded since, or never completely.
+        if (!data.count(key) && !provider->TryHead(key))
+            return;
         auto pages = pages_of(key);
         std::lock_guard<std::mutex> guard(mutex);
         for (auto &page : pages)
@@ -321,7 +337,7 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::pair<std::string, uint64_t>> index_list(indexes.begin(), indexes.end());
     ParallelTasks(index_list.size(), width, [&](size_t i) {
         auto &key = index_list[i].first;
-        if (!data.count(key))
+        if (!data.count(key) && !provider->TryHead(key))
             return;
         auto packs = packs_of(key, index_list[i].second);
         std::lock_guard<std::mutex> guard(mutex);

@@ -6,12 +6,14 @@ is gone afterwards, that exports never reuse condemned packs (identical data wri
 condemnation stays readable after deletion), and that a shared writer whose unpublished branch reads
 its base snapshot from S3 copies condemned data locally before it is deleted. Each repository
 stands for one host; the grace cutoff is set in the future so the test needs no waiting."""
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from evidence import evidence_path
 from paths import DUCKDB_CLI, EXTENSION
 
@@ -132,6 +134,35 @@ rows = run('host-b', TEAM + "SELECT sum(v)::BIGINT AS s, count(*) AS n, sum(leng
                              "SELECT x FROM team.local;")
 assert rows[-2] == [expected] and rows[-1] == [{'x': 1}], rows
 passed('a shared writer copies condemned base data locally before collection deletes it')
+
+# An export published while a collection runs, after it listed the location. The export reuses a pack that
+# is unreachable by then, and its index page and descriptor are not in the list.
+RACE = "SELECT range + 9000000 AS v, repeat(md5((range + 9000000)::VARCHAR), 8) AS pad FROM range(200000)"
+B = f"ATTACH 'differential:race' AS race (DATA_PATH '{LOCATION}', {S3});"
+run('race', B + f"CREATE TABLE race.t AS {RACE}; CALL differential_create_snapshot('race');")
+run('race', B + f"DROP TABLE race.t; CHECKPOINT race; CREATE TABLE race.t AS {OTHER}; CHECKPOINT race; "
+                "CALL differential_create_snapshot('race');")
+run('race', "CALL differential_expire_snapshots('race', versions => [1]);")
+gate = base / 'collect-gate'
+os.environ['DIFFERENTIAL_TEST_COLLECT_GATE'] = str(gate)
+with ThreadPoolExecutor(1) as pool:
+    collecting = pool.submit(collect)
+    deadline = time.monotonic() + 30
+    while not Path(f'{gate}.entered').exists():
+        assert time.monotonic() < deadline and not collecting.done(), 'the collection did not list the location'
+        time.sleep(.01)
+    run('race', B + f"DROP TABLE race.t; CREATE TABLE race.t AS {RACE}; CHECKPOINT race; "
+                    "CALL differential_create_snapshot('race');")
+    Path(f'{gate}.release').touch()
+    collecting.result()
+del os.environ['DIFFERENTIAL_TEST_COLLECT_GATE']
+run('race', B + f"DROP TABLE race.t; CHECKPOINT race; CREATE TABLE race.t AS {OTHER}; CHECKPOINT race; "
+                "CALL differential_create_snapshot('race');")
+run('race', "CALL differential_expire_snapshots('race', versions => [3]);")
+superseded = collect()
+assert superseded['condemned_objects'] > 0 and superseded['deleted_bytes'] < 1024 * 1024, superseded
+assert collect()['deleted_bytes'] > 5 * 1024 * 1024
+passed('data of an export published during a collection keeps its own grace period')
 
 # Warm collections read only branch heads: index pages, descriptors and commit records are cached.
 def collect_requests():
