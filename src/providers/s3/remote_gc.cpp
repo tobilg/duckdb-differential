@@ -312,8 +312,9 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::string> root_list(roots.begin(), roots.end());
     ParallelTasks(root_list.size(), width, [&](size_t i) {
         auto &key = root_list[i];
-        if (!data.count(key))
-            return; // never uploaded completely; nothing to keep
+        // Not in the inventory: uploaded since, or never completely.
+        if (!data.count(key) && !provider->TryHead(key))
+            return;
         auto pages = pages_of(key);
         std::lock_guard<std::mutex> guard(mutex);
         for (auto &page : pages)
@@ -322,7 +323,7 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     std::vector<std::pair<std::string, uint64_t>> index_list(indexes.begin(), indexes.end());
     ParallelTasks(index_list.size(), width, [&](size_t i) {
         auto &key = index_list[i].first;
-        if (!data.count(key))
+        if (!data.count(key) && !provider->TryHead(key))
             return;
         auto packs = packs_of(key, index_list[i].second);
         std::lock_guard<std::mutex> guard(mutex);
