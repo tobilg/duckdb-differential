@@ -100,7 +100,7 @@ struct Binding : TableFunctionData {
     string request;
     string after;
     differential::SnapshotInfo snapshot_info;
-    std::optional<int64_t> snapshot, older_than;
+    std::optional<int64_t> snapshot, older_than, as_of;
     vector<int64_t> versions;
     string branch, keep;
     bool dry_run = false, cleanup_all = false, defer_export = false, full_refresh = false, same_identity = false;
@@ -210,6 +210,8 @@ unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, ve
             b->dry_run = value.GetValue<bool>();
         else if (name == "cleanup_all")
             b->cleanup_all = value.GetValue<bool>();
+        else if (name == "as_of")
+            b->as_of = value.GetValue<timestamp_tz_t>().value;
         else if (name == "same_identity")
             b->same_identity = value.GetValue<bool>();
         else if (name == "max_objects" || name == "max_pages" || name == "max_results")
@@ -364,8 +366,8 @@ unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &input, ve
         break;
     case Command::RECOVER_BRANCH:
         names = {"database_id", "database_name", "branch_id", "branch_name", "shipped_chain", "shipped_epoch",
-                 "uri"};
-        types = {V, V, V, V, I, I, V};
+                 "uri", "shipped_at"};
+        types = {V, V, V, V, I, I, V, T};
         break;
     case Command::EXPIRE_SNAPSHOTS:
     case Command::EVICT_SNAPSHOTS:
@@ -1172,14 +1174,15 @@ void Run(ClientContext &context, const Binding &b, State &state) {
             // A repeated request: the database it created.
             auto branch = c.GetBranch(existing, location.branch_name);
             state.rows.push_back({Value(existing), Value(text(1)), Value(branch.id), Value(branch.name), Value(I),
-                                  Value(I), Value(branch.URI())});
+                                  Value(I), Value(branch.URI()), Value(T)});
             return;
         }
         auto recovered = differential::RecoverBranch(c, provider, location.database, location.branch_name, text(1),
-                                                     b.same_identity);
+                                                     b.same_identity, b.as_of);
         auto branch = c.GetBranch(recovered.database, recovered.branch, true);
         state.rows.push_back({Value(recovered.database), Value(text(1)), Value(branch.id), Value(branch.name),
-                              Value::BIGINT(recovered.chain), Value::BIGINT(recovered.epoch), Value(branch.URI())});
+                              Value::BIGINT(recovered.chain), Value::BIGINT(recovered.epoch), Value(branch.URI()),
+                              Value::TIMESTAMPTZ(timestamp_tz_t(recovered.published_at))});
         return;
     }
     case Command::IMPORT_DATABASE:
@@ -1514,7 +1517,8 @@ const vector<FunctionDoc> &FunctionDocs() {
         {"differential_recover_branch",
          "Recovers the newest shipped state of a branch (SHIP_WAL) from S3 into a new local database: its chain's "
          "base, read on demand, plus every shipped epoch; DuckDB replays the WAL at the first ATTACH. "
-         "same_identity => true keeps the original identities (a failover of the writer).",
+         "same_identity => true keeps the original identities (a failover of the writer); as_of => a time recovers "
+         "the last state shipped by then.",
          "SELECT database_id, shipped_epoch FROM differential_recover_branch('s3://my-bucket/lake/heads/sales/main', "
          "'sales_recovered');",
          {"location", "name"}, {"differential", "s3", "import"}},
@@ -1712,6 +1716,7 @@ void RegisterControlFunctions(ExtensionLoader &loader, std::shared_ptr<different
     {
         vector<std::pair<const char *, LogicalType>> s3(data_path.begin() + 1, data_path.end());
         s3.push_back({"same_identity", B});
+        s3.push_back({"as_of", T});
         add("differential_recover_branch", Command::RECOVER_BRANCH, {V, V}, s3);
     }
     // Maintenance

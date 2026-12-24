@@ -16,7 +16,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -966,20 +969,137 @@ RemoteHead BaseHead(Control &control, const std::string &provider, const std::st
 }
 } // namespace
 
-RecoveredBranch RecoverBranch(Control &control, const std::string &provider_id, const std::string &database,
-                              const std::string &branch_name, const std::string &name, bool same_identity) {
-    auto provider = S3Client(control, provider_id);
-    auto newest = NewestEpoch(*provider, database, branch_name);
-    if (!newest)
+namespace {
+std::string FormatTime(int64_t microseconds) {
+    auto fraction = (microseconds % 1000000 + 1000000) % 1000000;
+    auto seconds = std::time_t((microseconds - fraction) / 1000000);
+    std::tm utc {};
+    gmtime_r(&seconds, &utc);
+    char text[64];
+    auto n = std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &utc);
+    std::snprintf(text + n, sizeof(text) - n, ".%06d+00", int(fraction));
+    return text;
+}
+// When an epoch was published, from the start of its text part.
+int64_t PublishedAt(S3Provider &provider, const std::string &key, uint64_t size) {
+    auto bytes = provider.ReadSpan(key, 0, std::min<uint64_t>(size, 4096));
+    std::istringstream in(std::string(bytes.begin(), bytes.end()));
+    std::string line;
+    if (!std::getline(in, line) || line != EPOCH_FORMAT)
+        throw std::runtime_error("[differential:incompatible_format] Unsupported shipping epoch format");
+    while (std::getline(in, line) && line.rfind("files ", 0) != 0)
+        if (line.rfind("published_at ", 0) == 0)
+            return std::stoll(line.substr(13));
+    throw std::runtime_error("[differential:corrupt_data] Corrupt shipping epoch " + key);
+}
+// The epochs up to the last state of a branch published at or before `as_of`.
+std::vector<Epoch> ReadChainAsOf(S3Provider &provider, const std::string &database, const std::string &branch_name,
+                                 int64_t as_of) {
+    struct Chain {
+        int64_t number, last;    // its newest epoch
+        uint64_t first_size = 0; // of its first epoch; 0 when that is gone
+    };
+    // Keys are <branch uuid>/<inverted chain>/<inverted epoch>, so chains and epochs list newest first.
+    std::map<std::string, std::vector<Chain>> branches;
+    auto within = BranchPrefix(database, branch_name);
+    std::string continuation;
+    do {
+        auto page = provider.List(continuation, 1000, within);
+        for (size_t i = 0; i < page.keys.size(); i++) {
+            auto rest = page.keys[i].substr(within.size());
+            if (rest.size() != 36 + 1 + 10 + 1 + 10 || rest[36] != '/' || rest[47] != '/' || !IsUUID(rest.substr(0, 36)))
+                continue;
+            auto &chains = branches[rest.substr(0, 36)];
+            auto chain = FromInverted(rest.substr(37, 10)), epoch = FromInverted(rest.substr(48, 10));
+            if (chains.empty() || chains.back().number != chain)
+                chains.push_back({chain, epoch});
+            if (epoch == 0)
+                chains.back().first_size = page.sizes[i];
+        }
+        continuation = page.continuation;
+    } while (!continuation.empty());
+    if (branches.empty())
         throw std::runtime_error("[differential:not_found] Branch " + branch_name + " of database " + database +
                                  " was never shipped to this S3 location");
-    auto epochs = ReadChain(*provider, database, branch_name, newest->branch, newest->chain, 0, "");
+    std::vector<Epoch> best;
+    int64_t earliest = std::numeric_limits<int64_t>::max();
+    bool collected = false;
+    for (auto &entry : branches) {
+        auto &chains = entry.second;
+        // Remote collection deletes a chain's first epoch first. A chain without one, or a missing
+        // number, therefore ends the history: an older chain must not pass for the state asked for.
+        size_t whole = 0;
+        while (whole < chains.size() && chains[whole].first_size &&
+               (!whole || chains[whole].number + 1 == chains[whole - 1].number))
+            ++whole;
+        auto started = [&](size_t i) {
+            return PublishedAt(provider, EpochKey(database, branch_name, entry.first, chains[i].number, 0),
+                               chains[i].first_size);
+        };
+        // The newest chain that started by then.
+        size_t low = 0, high = whole;
+        while (low < high) {
+            auto middle = low + (high - low) / 2;
+            if (started(middle) <= as_of)
+                high = middle;
+            else
+                low = middle + 1;
+        }
+        if (low == whole) {
+            if (whole)
+                earliest = std::min(earliest, started(whole - 1));
+            collected = collected || !whole || chains[whole - 1].number > 1;
+            continue;
+        }
+        std::vector<Epoch> epochs;
+        for (int64_t number = 0; number <= chains[low].last; number++) {
+            auto epoch = ReadEpoch(provider, database, branch_name, entry.first, chains[low].number, number);
+            if (!epoch)
+                throw std::runtime_error("[differential:not_found] The shipped state of branch " + branch_name + " as of " +
+                                         FormatTime(as_of) + " is being deleted by remote collection");
+            if (epoch->previous != (epochs.empty() ? "" : epochs.back().hash))
+                throw std::runtime_error("[differential:corrupt_data] Shipping chain " + std::to_string(chains[low].number) +
+                                         " is broken at epoch " + std::to_string(number));
+            if (epoch->published_at > as_of || epoch->next_chain >= 0)
+                break;
+            epochs.push_back(std::move(*epoch));
+        }
+        // Several incarnations of the name: the one that shipped last by then.
+        if (!epochs.empty() && (best.empty() || epochs.back().published_at > best.back().published_at))
+            best = std::move(epochs);
+    }
+    if (best.empty() || collected) {
+        auto message = "[differential:not_found] Branch " + branch_name + " has no shipped state as of " + FormatTime(as_of);
+        if (earliest != std::numeric_limits<int64_t>::max())
+            message += "; the earliest one still in S3 is from " + FormatTime(earliest);
+        throw std::runtime_error(message);
+    }
+    return best;
+}
+} // namespace
+
+RecoveredBranch RecoverBranch(Control &control, const std::string &provider_id, const std::string &database,
+                              const std::string &branch_name, const std::string &name, bool same_identity,
+                              std::optional<int64_t> as_of) {
+    if (as_of && same_identity)
+        throw std::runtime_error("as_of recovers into a new database; it cannot be combined with same_identity");
+    auto provider = S3Client(control, provider_id);
+    std::vector<Epoch> epochs;
+    if (as_of)
+        epochs = ReadChainAsOf(*provider, database, branch_name, *as_of);
+    else {
+        auto newest = NewestEpoch(*provider, database, branch_name);
+        if (!newest)
+            throw std::runtime_error("[differential:not_found] Branch " + branch_name + " of database " + database +
+                                     " was never shipped to this S3 location");
+        epochs = ReadChain(*provider, database, branch_name, newest->branch, newest->chain, 0, "");
+    }
     if (epochs.empty())
         throw std::runtime_error("[differential:not_found] The newest shipping chain of branch " + branch_name +
                                  " has no first epoch");
     auto base = BaseHead(control, provider_id, epochs.front().base);
     auto branch = control.CreateFromShippedBase(name, provider_id, same_identity ? database : "",
-                                                same_identity ? newest->branch : "", branch_name, base);
+                                                same_identity ? epochs.front().branch : "", branch_name, base);
     auto &store = *control.store;
     auto main = store.FileId(branch.FileName());
     for (auto &epoch : epochs) {
@@ -1010,12 +1130,16 @@ RecoveredBranch RecoverBranch(Control &control, const std::string &provider_id, 
         }
     }
     store.Sync();
+    // An earlier state's data may already be condemned: copy that part before it is deleted.
+    if (as_of)
+        SyncCondemned(control, provider_id);
     RecoveredBranch result;
     result.database = branch.database;
     result.branch = branch.id;
     result.chain = epochs.back().chain;
     result.epoch = epochs.back().epoch;
     result.sequence = epochs.back().sequence;
+    result.published_at = epochs.back().published_at;
     return result;
 }
 

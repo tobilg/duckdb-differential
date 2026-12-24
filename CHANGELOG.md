@@ -5,6 +5,20 @@ All notable changes to the DuckDB differential extension are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `differential_recover_branch(..., as_of => <time>)` recovers the last state of a shipped branch at or
+  before a time into a new database, from any chain remote collection has not deleted, and returns
+  `shipped_at`.
+
+### Changed
+
+- Remote collection condemns the epochs of a superseded shipping chain without waiting for them to reach
+  `older_than`, and deletes a chain's first epoch before the rest. They are still deleted only once
+  condemned for that long.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added

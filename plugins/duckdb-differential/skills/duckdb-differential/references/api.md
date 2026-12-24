@@ -142,7 +142,7 @@ Names and allocator metadata never rewind. Snapshot names remain reserved after 
 | `differential_resolve_conflict(database, keep =>, branch =>, name =>)` | Shared databases: reconcile a detached branch (default: the attached branch, else `main`) with its S3 head. Its current contents are first preserved as a snapshot (`preserved before conflict resolution`) unless its latest snapshot holds them. `keep => 'branch'` publishes that work as a new branch (`name`, default `<branch>-conflict-<snapshot>`); `keep => 'remote'` keeps it only as a local snapshot. Then the branch becomes its S3 head again. Returns `operation_id`, `branch_name`, `remote_snapshot_id`, `kept_snapshot_id`, `kept_branch`. |
 | `differential_import_database(source_path, name, data_path =>, S3 options, secret =>)` | Copy an offline, checkpoint-consistent native file into a new database. Native WAL/recovery sidecars and changing sources are rejected. |
 | `differential_recover_export('s3://…/descriptors/<sha256>', name, data_path =>, S3 options, secret =>)` | Copy and verify an exported snapshot into a new writable database. |
-| `differential_recover_branch('s3://…/heads/<database>[/<uuid>][/<branch>]', name, same_identity => false, S3 options, secret =>)` | Recover the newest shipped state of a branch ([WAL shipping](#wal-shipping-and-followers)) into a new database `name` on the same S3 location: the chain's base is imported without downloading, its epochs are applied, and DuckDB replays the WAL at the first ATTACH. `same_identity => true` keeps the database and branch identities (a failover). Returns `database_id`, `database_name`, `branch_id`, `branch_name`, `shipped_chain`, `shipped_epoch`, `uri`. |
+| `differential_recover_branch('s3://…/heads/<database>[/<uuid>][/<branch>]', name, same_identity => false, as_of =>, S3 options, secret =>)` | Recover the newest shipped state of a branch ([WAL shipping](#wal-shipping-and-followers)) into a new database `name` on the same S3 location: the chain's base is imported without downloading, its epochs are applied, and DuckDB replays the WAL at the first ATTACH. `same_identity => true` keeps the database and branch identities (a failover). Returns `database_id`, `database_name`, `branch_id`, `branch_name`, `shipped_chain`, `shipped_epoch`, `uri`. |
 | `differential_cleanup_old_files(dry_run => false, cleanup_all => false, max_objects => 1000)` | One bounded collection step, or with `cleanup_all` steps until the queues are empty. A dry run counts exactly, using a read snapshot and no locks. |
 | `differential_delete_orphaned_files(dry_run => false, max_objects => 1000)` | Remove local-pool files that no mapping references (left by crashes between file write and commit). |
 | `differential_compact(max_pages => 1000)` | Incrementally return free pages of the metadata store to the file system. Roots and pins are preserved. |
@@ -387,13 +387,24 @@ SELECT branch_name, ship_wal, shipped_epoch, shipped_at, ship_pending FROM diffe
   bucket access; with `same_identity => true` that host continues the database, turns shipping on
   with `SHIP_WAL` and ships into a newer chain. A copy of the repository that still ships the same
   branch then gets `head_conflict` (epochs are create-only).
-- **Remote collection** keeps each branch's newest chain and collects superseded ones.
+- **Recovery as of a time.** `as_of => TIMESTAMPTZ '…'` recovers the last state shipped at or before
+  that time into a new database, for example to get back what a mistaken `DELETE` removed. The
+  branch itself stays as it is. Any commit acknowledged in `sync` mode before that time is included.
+- **Remote collection** keeps each branch's newest chain and collects superseded ones. It deletes a
+  chain only in a run whose `older_than` is later than the run that condemned it, so with a constant
+  `older_than => now() - INTERVAL 7 DAY` every state of the last seven days can be recovered. A
+  database recovered as of a time reads old data from S3: ship it, create a snapshot, or
+  finish with it within that period.
 
 ```sql
 -- another host, after losing the writer:
 SELECT database_name, shipped_epoch FROM differential_recover_branch(
     's3://my-bucket/lake/heads/sales/main', 'sales', same_identity => true);
 ATTACH 'differential:sales' AS sales (SHIP_WAL 'sync');
+
+-- the state of an hour ago, beside the original:
+SELECT shipped_at FROM differential_recover_branch('s3://my-bucket/lake/heads/sales/main', 'sales_before',
+    as_of => now() - INTERVAL 1 HOUR);
 ```
 
 **Followers** keep a read-only attachment current without re-attaching:
@@ -432,7 +443,7 @@ check your provider's price list. A month is 30 days.
 | Idle follower, per `FOLLOW_INTERVAL` | 1 HEAD (next epoch key, or the branch head for a follower of snapshots) |
 | Follower, per new epoch | 1 HEAD and 1 GET per 8 MiB (`MAX_RANGE_BYTES`) of the epoch (the check that finds no further epoch is the poll's HEAD) |
 | Follower, new chain or new snapshot | the epochs of the chain from epoch 0 (HEAD + GET each), the base descriptor and index pages; table data is read on demand like any export |
-| `differential_recover_branch` | 1 LIST, then HEAD + GET per epoch of the newest chain, the base descriptor and index pages; data on demand |
+| `differential_recover_branch` | 1 LIST, then HEAD + GET per epoch of the newest chain, the base descriptor and index pages; data on demand. With `as_of`: 1 LIST per 1,000 epochs kept in S3 and about log2(chains) GETs to find the chain |
 
 **Shipping, per busy branch (commits at least every interval), per month**
 
