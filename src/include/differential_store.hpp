@@ -91,11 +91,18 @@ class Store {
     // ... or, if no publication references it, beyond this size; it is then deleted at once.
     static constexpr uint64_t UNREFERENCED_SEGMENT_LIMIT = 4ull * 1024 * 1024;
     static constexpr int FORMAT = 2;
+    // Format 2 in a repository that never syncs: versions without differential_local_sync, which
+    // would not notice a restarted host, must not open it.
+    static constexpr int FORMAT_UNSYNCED = 3;
     // File modes for everything this repository creates (private, or shared with its group).
     Permissions permissions;
     // `share` applies only when this call creates the repository (differential_repository_shared);
-    // an existing repository keeps the mode recorded at its creation.
-    explicit Store(const std::string &absolute_directory, bool share = false);
+    // an existing repository keeps the mode recorded at its creation. The same holds for `sync` false
+    // (differential_local_sync): local files are never synced, and the repository opens only until
+    // the host restarts.
+    explicit Store(const std::string &absolute_directory, bool share = false, bool sync = true);
+    // Whether publications sync the local files (chosen at creation).
+    bool Synced() const { return synced; }
     ~Store();
     Store(const Store &) = delete;
     Store &operator=(const Store &) = delete;
@@ -207,6 +214,7 @@ class Store {
     std::string ImportRootTx(uint64_t size, const std::vector<ChunkRef> &chunks);
 
   private:
+    bool synced = true; // chosen at creation
     friend class Control;
     friend struct Pin;
     struct Inode;

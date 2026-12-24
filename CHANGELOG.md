@@ -5,6 +5,14 @@ All notable changes to the DuckDB differential extension are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `SET differential_local_sync = false` creates a repository that never syncs its local files, for
+  writers whose commits wait for S3 anyway (`SHIP_WAL 'sync'`, which it requires). It survives process
+  death; after a host restart it is refused and its databases are recovered from S3.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added

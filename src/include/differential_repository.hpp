@@ -30,10 +30,19 @@ class Repository {
                                      "differential_repository_shared before its first use");
         share = shared;
     }
+    // Request a repository whose local files are never synced (sync false). Only applies when the
+    // repository is created; an existing repository keeps its recorded mode.
+    void Sync(bool sync) {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (control && !sync && control->store->Synced())
+            throw std::runtime_error("The repository is already open and syncs its files; set "
+                                     "differential_local_sync before its first use");
+        synced = sync;
+    }
     std::shared_ptr<Control> Get() {
         std::lock_guard<std::mutex> guard(mutex);
         if (!control) {
-            control = std::make_shared<Control>(std::make_shared<Store>(directory, share));
+            control = std::make_shared<Control>(std::make_shared<Store>(directory, share, synced));
             if (on_open)
                 on_open(control);
         }
@@ -43,10 +52,12 @@ class Repository {
         std::string directory;
         bool open = false;
         bool shared = false; // the opened repository's mode, else the requested one
+        bool synced = true;  // likewise
     };
     State Configuration() {
         std::lock_guard<std::mutex> guard(mutex);
-        return {directory, bool(control), control ? control->store->permissions.shared : share};
+        return {directory, bool(control), control ? control->store->permissions.shared : share,
+                control ? control->store->Synced() : synced};
     }
     std::string directory;
     // Runs once for the opened repository (the extension installs its reader of S3-only objects).
@@ -54,6 +65,7 @@ class Repository {
 
   private:
     bool share = false;
+    bool synced = true;
     std::mutex mutex;
     std::shared_ptr<Control> control;
 };

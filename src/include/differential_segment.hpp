@@ -34,8 +34,10 @@ class Segment {
     static constexpr uint64_t HEADER = 48;
     static constexpr uint64_t MAX_RECORD = 64ull * 1024 * 1024;
     // Creates and exclusively locks a new active segment in `directory` (journal/) and syncs the
-    // directory, so a published reference can always find the file.
-    static std::unique_ptr<Segment> Create(const std::string &directory, const Permissions &permissions);
+    // directory, so a published reference can always find the file. With `sync` false neither the
+    // directory nor the segment is ever synced (differential_local_sync = false).
+    static std::unique_ptr<Segment> Create(const std::string &directory, const Permissions &permissions,
+                                           bool sync = true);
     ~Segment();
     Segment(const Segment &) = delete;
     Segment &operator=(const Segment &) = delete;
@@ -64,8 +66,10 @@ class Segment {
     static bool ReadExact(int fd, void *out, size_t n, uint64_t offset);
 
   private:
-    Segment(int64_t id, std::string path, int fd) : id(id), path(std::move(path)), fd(fd) {}
+    Segment(int64_t id, std::string path, int fd, bool sync)
+        : id(id), path(std::move(path)), fd(fd), sync(sync) {}
     int fd = -1;
+    const bool sync;
     uint64_t end = 0, synced = 0, sequence = 0;
 };
 } // namespace differential

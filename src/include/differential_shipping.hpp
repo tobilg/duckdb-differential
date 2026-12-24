@@ -39,6 +39,8 @@ void StartShipping(const std::shared_ptr<Control> &, const Branch &);
 // state includes the sync (throws [differential:ship_failed] when it cannot be shipped).
 // `checkpoint`: the sync completed a DuckDB checkpoint; the next epoch starts a new chain from it.
 void AfterSync(Control &, const std::string &branch, bool checkpoint = false);
+// Whether commits of the branch wait for S3: it is attached here with SHIP_WAL 'sync'.
+bool ShipsSync(Control &, const std::string &branch);
 // The branch's main file closes: ship what is left (bounded wait; errors are recorded, not raised)
 // and stop shipping the branch from this process.
 void ShipOnClose(Control &, const std::string &branch);

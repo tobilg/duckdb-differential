@@ -8,15 +8,22 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <list>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 namespace differential {
@@ -74,6 +81,70 @@ void SyncDirectory(const std::filesystem::path &path) {
     if (rc)
         throw std::runtime_error("Cannot sync repository directory");
 }
+// Identifies one boot of the host; empty when the platform does not tell.
+std::string BootId() {
+#ifdef __APPLE__
+    char id[64] = {};
+    size_t size = sizeof(id);
+    if (sysctlbyname("kern.bootsessionuuid", id, &size, nullptr, 0))
+        return "";
+    return std::string(id, strnlen(id, sizeof(id)));
+#else
+    std::ifstream file("/proc/sys/kernel/random/boot_id");
+    std::string id;
+    std::getline(file, id);
+    return id;
+#endif
+}
+// `<repository>/unsynced` marks a repository whose files are never synced and names the boot that
+// created it. After a restart its files may miss, or hold torn, writes that were acknowledged.
+constexpr const char *UNSYNCED_FORMAT = "differential-unsynced-v1";
+void WriteUnsyncedMarker(const std::filesystem::path &repository, const Permissions &permissions) {
+    auto boot = BootId();
+    if (boot.empty())
+        throw std::runtime_error("differential_local_sync = false needs the host's boot identity, which this "
+                                 "platform does not provide");
+    auto text = std::string(UNSYNCED_FORMAT) + "\n" + boot + "\n";
+    int fd = permissions.Open(repository / "unsynced", O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+    bool written = fd >= 0 && write(fd, text.data(), text.size()) == ssize_t(text.size()) && fsync(fd) == 0;
+    if (fd >= 0)
+        close(fd);
+    if (!written)
+        throw std::runtime_error("[differential:local_io] Cannot write the repository's unsynced marker");
+    SyncDirectory(repository);
+}
+void CheckUnsyncedMarker(const std::filesystem::path &repository) {
+    std::ifstream file(repository / "unsynced");
+    std::string format, boot;
+    std::getline(file, format);
+    std::getline(file, boot);
+    if (format != UNSYNCED_FORMAT || boot.empty())
+        throw std::runtime_error("[differential:corrupt_data] Cannot read the marker " +
+                                 (repository / "unsynced").string());
+    if (boot != BootId())
+        throw std::runtime_error(
+            "[differential:host_restarted] Repository " + repository.string() +
+            " was created with differential_local_sync = false and the host has restarted since (or this is another "
+            "host), so its files may be incomplete. Recover its databases from S3 into a new repository with "
+            "differential_recover_branch, then delete this one");
+}
+// One process at a time decides a new repository's mode and creates its schema.
+struct CreationLock {
+    int fd;
+    explicit CreationLock(const std::filesystem::path &repository)
+        : fd(open(repository.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+        int rc = -1;
+        while (fd >= 0 && (rc = flock(fd, LOCK_EX)) && errno == EINTR) {
+        }
+        if (rc) {
+            if (fd >= 0)
+                close(fd);
+            throw std::runtime_error("[differential:local_io] Cannot lock the repository directory");
+        }
+    }
+    CreationLock(const CreationLock &) = delete;
+    ~CreationLock() { close(fd); }
+};
 const SharedBytes &ZeroChunk() {
     static const SharedBytes zero = std::make_shared<const Bytes>(Store::CHUNK, 0);
     return zero;
@@ -434,7 +505,7 @@ std::shared_ptr<Store::Group> Store::GetGroup(const std::string &key) {
     }
     return group;
 }
-Store::Store(const std::string &dir, bool share) : directory(dir) {
+Store::Store(const std::string &dir, bool share, bool sync) : directory(dir) {
     static std::once_flag configured;
     std::call_once(configured, [] {
         // Global allocation statistics take a process-wide mutex on every SQLite allocation.
@@ -447,13 +518,30 @@ Store::Store(const std::string &dir, bool share) : directory(dir) {
     segment_files = std::make_unique<SegmentFiles>(dir);
     // Caller chooses a repository directory; do not overwrite another file/format. A new
     // repository is private unless sharing was requested; an existing one keeps its mode.
-    bool fresh = !std::filesystem::exists(p / "engine.sqlite");
-    permissions.shared = share && fresh;
+    permissions.shared = share && !std::filesystem::exists(p / "engine.sqlite");
     auto created_directories = permissions.CreateDirectories(p);
     for (auto &created : created_directories)
         SyncDirectory(created);
     if (!created_directories.empty())
         SyncDirectory(created_directories.front().parent_path());
+    std::optional<CreationLock> creating(std::in_place, p);
+    // Before SQLite reads a file that a restart may have damaged.
+    bool fresh = !std::filesystem::exists(p / "engine.sqlite");
+    if (!fresh) {
+        synced = !std::filesystem::exists(p / "unsynced");
+        if (!synced)
+            CheckUnsyncedMarker(p);
+        else if (!sync)
+            throw std::runtime_error("Repository " + dir + " syncs its files; differential_local_sync = false is "
+                                     "chosen when a repository is created");
+    } else {
+        synced = sync;
+        if (!synced)
+            WriteUnsyncedMarker(p, permissions);
+        else if (std::filesystem::remove(p / "unsynced")) // left by a creation that did not finish
+            SyncDirectory(p);
+    }
+    const int format = synced ? FORMAT : FORMAT_UNSYNCED;
     try {
         int created_fd = permissions.Open(p / "engine.sqlite", O_WRONLY | O_EXCL | O_CLOEXEC);
         if (created_fd >= 0)
@@ -468,9 +556,9 @@ Store::Store(const std::string &dir, bool share) : directory(dir) {
             Query q(db, "PRAGMA user_version");
             q.Step();
             version = q.Int(0);
-            if (version != 0 && version != FORMAT)
+            if (version != 0 && version != format)
                 throw std::runtime_error("[differential:incompatible_format] Unsupported differential store format " +
-                                         std::to_string(version) + " (expected " + std::to_string(FORMAT) + ")");
+                                         std::to_string(version) + " (expected " + std::to_string(format) + ")");
         }
         {
             Query app(db, "PRAGMA application_id");
@@ -495,6 +583,10 @@ Store::Store(const std::string &dir, bool share) : directory(dir) {
                     "PRAGMA journal_size_limit=67108864;");
         if (version == 0)
             CreateSchema(permissions.shared);
+        creating.reset();
+        // Process death never loses SQLite's writes; only a host failure does.
+        if (!synced)
+            Execute(db, "PRAGMA synchronous=OFF");
         // Continuous WAL shipping: tracked groups, their unshipped changes and the shipping sequence.
         Execute(db, R"SQL(
 CREATE TABLE IF NOT EXISTS ship_groups(group_key TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -619,7 +711,8 @@ DELETE FROM gc_objects WHERE hash=OLD.hash; END;
     // Chosen at creation: private (owner only) or shared with the repository directory's group.
     Execute(db, "CREATE TABLE IF NOT EXISTS repository(shared INTEGER NOT NULL CHECK(shared IN (0,1)))");
     Query(db, "INSERT INTO repository VALUES(?)").Int(1, shared ? 1 : 0).Run();
-    Execute(db, ("PRAGMA application_id=1145652806; PRAGMA user_version=" + std::to_string(FORMAT) + ";").c_str());
+    Execute(db, ("PRAGMA application_id=1145652806; PRAGMA user_version=" +
+                 std::to_string(synced ? FORMAT : FORMAT_UNSYNCED) + ";").c_str());
     tx.Commit();
 }
 namespace {
@@ -655,7 +748,8 @@ void Store::RequestCheckpoint() {
                                     SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) == SQLITE_OK) {
                     sqlite3_busy_timeout(connection, 0);
                     sqlite3_exec(connection,
-                                 "PRAGMA synchronous=FULL; PRAGMA fullfsync=OFF; PRAGMA checkpoint_fullfsync=OFF;",
+                                 synced ? "PRAGMA synchronous=FULL; PRAGMA fullfsync=OFF; PRAGMA checkpoint_fullfsync=OFF;"
+                                        : "PRAGMA synchronous=OFF;",
                                  nullptr, nullptr, nullptr);
                 }
                 if (connection) {
@@ -1238,7 +1332,8 @@ uint64_t Store::AppendRecord(Group &group, uint32_t type, int64_t file, uint64_t
                              uint64_t length, uint32_t crc) {
     std::lock_guard<std::mutex> guard(group.segment_mutex);
     if (!group.segment)
-        group.segment = Segment::Create((std::filesystem::path(directory) / "journal").string(), permissions);
+        group.segment =
+            Segment::Create((std::filesystem::path(directory) / "journal").string(), permissions, synced);
     return group.segment->Append(SegmentRecord::Type(type), file, offset, data, length, crc);
 }
 static int64_t SegmentOf(std::mutex &mutex, const std::unique_ptr<Segment> &segment) {
@@ -2730,7 +2825,7 @@ uint64_t Store::CompactSegment(int64_t id) {
     } catch (const StaleRead &) {
         return 0;
     }
-    auto target = Segment::Create((std::filesystem::path(directory) / "journal").string(), permissions);
+    auto target = Segment::Create((std::filesystem::path(directory) / "journal").string(), permissions, synced);
     std::vector<uint64_t> object_positions, record_positions;
     Bytes bytes;
     uint64_t copied = 0;

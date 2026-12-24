@@ -121,6 +121,14 @@ void SetRepositoryShared(ClientContext &context, SetScope, Value &parameter) {
         throw InvalidInputException("Differential durable backend is not loaded");
     repository->Share(!parameter.IsNull() && BooleanValue::Get(parameter.DefaultCastAs(LogicalType::BOOLEAN)));
 }
+void SetLocalSync(ClientContext &context, SetScope, Value &parameter) {
+    if (parameter.IsNull())
+        throw InvalidInputException("differential_local_sync cannot be NULL");
+    auto repository = RepositoryFor(*context.db);
+    if (!repository)
+        throw InvalidInputException("Differential durable backend is not loaded");
+    repository->Sync(BooleanValue::Get(parameter.DefaultCastAs(LogicalType::BOOLEAN)));
+}
 struct DifferentialStorageInfo : StorageExtensionInfo {
     std::shared_ptr<differential::Repository> repository;
     std::shared_ptr<TimeTravelCache> time_travel = std::make_shared<TimeTravelCache>();
@@ -316,6 +324,14 @@ unique_ptr<Catalog> AttachDifferential(optional_ptr<StorageExtensionInfo> storag
         throw BinderException("Invalid differential URI: expected 'differential:<database>' or a diff:// URI");
     auto database = control->FindDatabase(target);
     auto branch_name = branch.empty() ? string("main") : branch;
+    if (!control->store->Synced() && !selectors && options.access_mode != AccessMode::READ_ONLY) {
+        // Checked before the database is created: S3 is the only durable copy of a commit here.
+        auto mode = ship_wal ? *ship_wal : database.empty() ? string("off")
+                                                            : differential::GetShipConfig(*control, database).mode;
+        if (mode != "sync")
+            throw BinderException("This repository was created with differential_local_sync = false: writable "
+                                  "attachments need SHIP_WAL 'sync' (and an S3 DATA_PATH)");
+    }
     if (!database.empty() && !writers.empty() && writers != control->Writers(database))
         throw BinderException("Database \"%s\" uses WRITERS '%s'; WRITERS is chosen when a database is created",
                               target, control->Writers(database));
@@ -615,6 +631,9 @@ void ExecuteStatus(ClientContext &, TableFunctionInput &input, DataChunk &output
          "'/directory'"},
         {"qualified_catalog_definitions",
          "native catalog names retained in views/macros; use original attachment alias when required"},
+        {"local_sync", configuration.synced ? "true"
+                                            : "false (commits are durable in S3 only; the repository opens until the "
+                                              "host restarts)"},
         {"local_durability", "native-equivalent: writes appended to a segment before returning (survive process "
                              "death); durable at native FileSync: segment fsync, then SQLite FULL (fsync, as native "
                              "DuckDB on every OS); local reads verified by CRC32C; "
@@ -698,6 +717,12 @@ static void LoadInternal(ExtensionLoader &loader) {
                                   "Create the repository for several local users (group-writable); set before first use",
                                   duckdb::LogicalType::BOOLEAN, duckdb::Value::BOOLEAN(false),
                                   duckdb::SetRepositoryShared, duckdb::SetScope::GLOBAL);
+    if (!config.HasExtensionOption("differential_local_sync"))
+        config.AddExtensionOption("differential_local_sync",
+                                  "Sync local files at commits; false creates a repository that relies on SHIP_WAL 'sync' "
+                                  "and is unusable after a host restart; set before first use",
+                                  duckdb::LogicalType::BOOLEAN, duckdb::Value::BOOLEAN(true),
+                                  duckdb::SetLocalSync, duckdb::SetScope::GLOBAL);
     if (!config.HasExtensionOption("differential_remote_cache_size"))
         config.AddExtensionOption("differential_remote_cache_size",
                                   "Size of the repository's disk cache for data read from S3 (e.g. '4GB'); 0 = off. "

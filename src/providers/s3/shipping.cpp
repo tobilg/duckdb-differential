@@ -755,6 +755,11 @@ void StartShipping(const std::shared_ptr<Control> &control, const Branch &branch
     }
     worker_signal.notify_all();
 }
+bool ShipsSync(Control &control, const std::string &branch) {
+    std::lock_guard<std::mutex> lock(worker_mutex);
+    auto entry = Find(control, branch);
+    return entry && entry->active && entry->config.mode == "sync";
+}
 void AfterSync(Control &control, const std::string &branch, bool checkpoint) {
     std::shared_ptr<Shipped> entry;
     {

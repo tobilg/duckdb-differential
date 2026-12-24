@@ -29,7 +29,8 @@ Durability guarantees:
   one at a time, so each failure is reported to the sync that caused it; a failed sync keeps its
   buffered, segment-backed writes, as without group commit.
 - A completed but unsynced write survives process death through segment replay.
-- After power loss, unsynced writes may be lost, as with native files. Replay applies only
+- After power loss, unsynced writes may be lost, as with native files (repositories created
+  [without local syncs](#repositories-without-local-syncs) are not opened again then). Replay applies only
   a checksummed (CRC32C), sequence-consecutive prefix of the segment after its published
   watermark, so the result is always some prefix of completed writes.
 - Local reads verify every chunk and log record against the CRC32C recorded at publication;
@@ -142,6 +143,39 @@ host from the newest chain's base plus its consecutive epochs; DuckDB replays th
   optimistic insert, chain rotation at a checkpoint, a failover with the same identity, a copied
   repository and remote collection of superseded chains (`test/integration/s3_shipping.py`). They
   do not cover power loss or real AWS.
+
+### Repositories without local syncs
+
+With `SHIP_WAL 'sync'` a commit is in S3 before it is acknowledged, so its local syncs only save a
+recovery after a power loss. A repository created with them off skips them:
+
+```sql
+SET differential_repository = '/data/differential';
+SET differential_local_sync = false;            -- only needed by whoever creates the repository
+ATTACH 'differential:sales' AS sales (DATA_PATH 's3://my-bucket/lake/', SHIP_WAL 'sync');
+```
+
+- **Process death** loses nothing: completed writes are in the operating system's page cache, and
+  the next process replays them, as in any repository.
+- **A host restart** (or a power loss) can leave local files incomplete without a trace. The marker
+  file `unsynced`, itself synced before the first write, therefore records the host's boot identity. After any restart, a clean one included, and
+  on another host, every use of the repository fails with `[differential:host_restarted]`. Recover
+  its databases from S3 into a new repository, normally with `same_identity => true`, and delete
+  the old one. Use this mode where the local disk is as disposable as the host.
+- **What S3 does not hold is lost with the host.** Every writable attachment must use
+  `SHIP_WAL 'sync'`; any other is refused, so databases without an S3 data path and
+  `WRITERS 'shared'` are too. Exported snapshots are in S3. The rest of the repository's metadata
+  is not: snapshot names, pending exports, and branches created, restored or merged here that were
+  not attached since.
+- **`[differential:ship_failed]`** means that the commit is durable nowhere yet.
+- **I/O errors** that the operating system meets when it writes back a page are not reported to the
+  commit. Reads verify checksums, as always.
+- The mode is fixed when the repository is created. Older versions of the extension refuse such a
+  repository.
+
+`test/integration/s3_local_sync.py` kills writers at random moments and checks every acknowledged
+commit in the repository and in S3. It simulates restarts by changing the recorded boot identity and
+damaging the metadata store.
 
 Followers (`FOLLOW true`) read immutable shipped states read-only; one transaction reads one state. Export retention is conservative: S3 data is deleted
 only by an explicit `differential_cleanup_remote_files`, one grace period after it became

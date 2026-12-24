@@ -53,7 +53,7 @@ bool Segment::Parse(const std::string &name, int64_t &id) {
     id = int64_t(std::stoull(name, nullptr, 16));
     return id > 0;
 }
-std::unique_ptr<Segment> Segment::Create(const std::string &directory, const Permissions &permissions) {
+std::unique_ptr<Segment> Segment::Create(const std::string &directory, const Permissions &permissions, bool sync) {
     for (int attempt = 0; attempt < 8; ++attempt) {
         uint64_t random = 0;
         if (RAND_bytes(reinterpret_cast<unsigned char *>(&random), sizeof(random)) != 1)
@@ -71,8 +71,9 @@ std::unique_ptr<Segment> Segment::Create(const std::string &directory, const Per
             close(fd);
             Fail("Cannot lock segment");
         }
-        std::unique_ptr<Segment> segment(new Segment(id, path, fd));
-        SyncDirectory(directory);
+        std::unique_ptr<Segment> segment(new Segment(id, path, fd, sync));
+        if (sync)
+            SyncDirectory(directory);
         return segment;
     }
     throw std::runtime_error("Cannot allocate segment identity");
@@ -116,7 +117,7 @@ uint64_t Segment::Append(SegmentRecord::Type type, int64_t file, uint64_t offset
     return position;
 }
 void Segment::Sync() {
-    if (synced == end)
+    if (!sync || synced == end)
         return;
     if (fsync(fd))
         Fail("Cannot sync segment");

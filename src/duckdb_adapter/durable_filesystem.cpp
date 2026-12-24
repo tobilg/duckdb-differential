@@ -273,6 +273,11 @@ class DurableFileSystem : public FileSystem {
                             : nullptr;
                 bool recovering = recovery && recovery->lease->branch.id == resolved.branch.id;
                 h->branch_lock = recovering ? recovery->lease : control->Acquire(resolved.branch);
+                if (!store->Synced() && !recovering && !resolved.merge_budget &&
+                    !differential::ShipsSync(*control, resolved.branch.id))
+                    throw IOException("[differential:unsupported] This repository was created with "
+                                      "differential_local_sync = false: its branches are written through ATTACH "
+                                      "'differential:<database>' with SHIP_WAL 'sync'");
                 // Management captures (restore, conflict resolution) publish nothing themselves.
                 h->shared = !recovering && control->Writers(resolved.branch.database) == "shared";
                 if (h->shared) {
