@@ -270,6 +270,7 @@ class Store {
     bool FindObject(Reader &, const std::string &hash, Location &location);
     // Reads a local object's verified bytes into `out` (CHUNK bytes).
     void ReadObject(const std::string &hash, const Location &location, unsigned char *out);
+    bool ReadLocalObject(Reader &reader, const std::string &hash, unsigned char *out);
     // Copies `chunk`'s bytes [position, position+n) of committed object `hash` to `out`.
     void CopyObject(Reader &, const std::string &hash, const std::string &pool, uint64_t chunk, uint64_t position,
                     uint64_t n, unsigned char *out, const std::map<std::string, SharedBytes> &fetched);

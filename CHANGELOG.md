@@ -5,6 +5,13 @@ All notable changes to the DuckDB differential extension are documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `SHIP_WAL`: a checkpoint could fail with "Local payload moved during a read" and invalidate the database. This
+  happened when DuckDB wrote several blocks with contents that had been stored before and collected since.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added

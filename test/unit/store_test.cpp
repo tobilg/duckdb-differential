@@ -638,7 +638,31 @@ int main(int argc, char **argv) {
             store.Sync(); // retire nothing more; flush the remaining overlay
             auto deleted = counters[size_t(Counter::LocalSegmentsDeleted)].load();
             auto compacted = counters[size_t(Counter::LocalSegmentBytesCompacted)].load();
-            store.CollectSegments(64ull * 1024 * 1024);
+            // Compaction runs right after a long read took its metadata snapshot. The read must follow the
+            // moved objects: starting over for each would never finish while segments keep moving.
+            struct Moving : Store::ShipSink {
+                Store &store;
+                std::vector<unsigned char> bytes;
+                int starts = 0;
+                explicit Moving(Store &store) : store(store) {}
+                void Reset() override { ++starts; }
+                void Group(const std::vector<Store::ShipFile> &) override {
+                    Store::DropCaches();
+                    store.CollectSegments(64ull * 1024 * 1024);
+                }
+                void File(const Store::ShipFile &file, bool) override { bytes.assign(file.size, 0); }
+                void Chunk(const Store::ShipFile &, uint64_t chunk, const std::string &, const SharedBytes &data) override {
+                    if (!data)
+                        return;
+                    auto offset = chunk ? Store::ChunkOffset(chunk) : 0;
+                    auto end = std::min<uint64_t>(bytes.size(), Store::ChunkOffset(chunk + 1));
+                    std::copy_n(data->begin(), end - offset, bytes.begin() + int64_t(offset));
+                }
+                void Tail(const Store::ShipFile &, uint64_t, const std::vector<unsigned char> &) override {}
+            } moving(store);
+            store.ReadShipDelta("churn", {}, moving);
+            Require(moving.starts == 1, "a read started over after compaction moved its objects");
+            Require(moving.bytes == expected, "a read during compaction returned other bytes");
             Require(counters[size_t(Counter::LocalSegmentsDeleted)].load() > deleted, "no segment collected");
             Require(counters[size_t(Counter::LocalSegmentBytesCompacted)].load() >= compacted + 4 * Store::CHUNK,
                     "sparse segment not compacted");
