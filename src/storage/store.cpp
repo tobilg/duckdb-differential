@@ -975,6 +975,34 @@ void Store::ReadObject(const std::string &hash, const Location &location, unsign
     }
     Count(Counter::LocalMaterializedBytes, CHUNK);
 }
+// Reads an object with a local copy into `out`; false when it has none. Its location can be out of
+// date: cached before the object was collected and its content stored again, or moved by compaction after the
+// reader's snapshot. Its content cannot change, so only the location is looked up again: repeating the whole
+// read for each such object fails when there are several.
+bool Store::ReadLocalObject(Reader &reader, const std::string &hash, unsigned char *out) {
+    Location location;
+    if (!FindObject(reader, hash, location))
+        return false;
+    for (int attempt = 0;; ++attempt) {
+        try {
+            ReadObject(hash, location, out);
+            return true;
+        } catch (const StaleRead &) {
+            if (attempt >= 10)
+                throw;
+        }
+        ReadScope current(AcquireReader(), [this](std::unique_ptr<Reader> r) { ReleaseReader(std::move(r)); });
+        Query q(current.reader->db,
+                current.reader->Statement("SELECT segment,position,crc FROM objects WHERE hash=?"));
+        q.Text(1, hash);
+        if (!q.Step())
+            throw StaleRead(); // collected: nothing references it any more, so this snapshot is out of date
+        if (q.IsNull(0))
+            return false;
+        location = {q.Int(0), uint64_t(q.Int(1)), uint32_t(q.Int(2))};
+        segment_files->InsertLocation(hash, location);
+    }
+}
 SharedBytes Store::ObjectBytes(Reader &reader, const std::string &hash, const std::string &pool) {
     if (auto cached = ChunkCache::Instance().Find(hash))
         return cached;
@@ -988,13 +1016,11 @@ SharedBytes Store::ObjectBytes(Reader &reader, const std::string &hash, const st
         bytes = std::make_shared<Bytes>(LocalPool(q.Text(0), q.Text(1), pool, permissions).Get(hash));
         Count(Counter::LocalMaterializedBytes, bytes->size());
     } else {
-        Location location;
-        if (!FindObject(reader, hash, location)) {
+        bytes = std::make_shared<Bytes>(CHUNK);
+        if (!ReadLocalObject(reader, hash, bytes->data())) {
             remote_objects = true;
             return FetchRemote({hash}).at(hash); // remote-only: read on demand
         }
-        bytes = std::make_shared<Bytes>(CHUNK);
-        ReadObject(hash, location, bytes->data());
     }
     SharedBytes shared = std::move(bytes);
     ChunkCache::Instance().Insert(hash, shared);
@@ -1010,11 +1036,8 @@ void Store::CopyObject(Reader &reader, const std::string &hash, const std::strin
     }
     if (pool.empty() && chunk > 0 && n == CHUNK) {
         // A whole chunk: verified straight into the caller's buffer, without a copy or the cache.
-        Location location;
-        if (FindObject(reader, hash, location)) {
-            ReadObject(hash, location, out);
+        if (ReadLocalObject(reader, hash, out))
             return;
-        }
     }
     std::memcpy(out, ObjectBytes(reader, hash, pool)->data() + position, n);
 }
@@ -2623,7 +2646,7 @@ uint64_t Store::ShipSequence() {
     return sequence;
 }
 uint64_t Store::ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known,
-                              ShipSink &sink) {
+                              ShipSink &sink, const std::string &base) {
     uint64_t sequence = 0;
     WithReader([&](Reader &reader) {
         sink.Reset();
@@ -2670,11 +2693,21 @@ uint64_t Store::ReadShipDelta(const std::string &group_key, const std::map<std::
                     if (uint64_t(q.Int(0)) < count)
                         wanted.insert(uint64_t(q.Int(0)));
             }
+            const bool based = !base.empty() && file.name == group_key;
             Query extent(reader.db, reader.Statement("SELECT object FROM extents WHERE file=? AND chunk=?"));
+            Query before(reader.db, reader.Statement("SELECT e.object FROM root_pages r JOIN page_entries e ON "
+                                                     "e.page=r.page WHERE r.root=? AND r.page_no=? AND e.slot=?"));
             for (auto chunk : wanted) {
                 extent.Int(1, file.id).Int(2, int64_t(chunk));
                 std::string hash = extent.Step() ? extent.Text(0) : "";
                 sqlite3_reset(extent.s);
+                if (based) {
+                    before.Text(1, base).Int(2, int64_t(chunk / PAGE_CHUNKS)).Int(3, int64_t(chunk % PAGE_CHUNKS));
+                    bool same = hash == (before.Step() ? before.Text(0) : "");
+                    sqlite3_reset(before.s);
+                    if (same)
+                        continue;
+                }
                 if (full && hash.empty())
                     continue; // a whole file lists its holes implicitly
                 sink.Chunk(file, chunk, hash, hash.empty() ? nullptr : ObjectBytes(reader, hash, ""));

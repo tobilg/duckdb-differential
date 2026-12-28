@@ -190,10 +190,15 @@ class Store {
     };
     // The group's named files and their unshipped changes, as published; files whose identity is not
     // `known` (name -> file id) are sent whole. Returns the shipping sequence the delta includes.
-    uint64_t ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known, ShipSink &sink);
+    // `base`: a pinned root of the group's main file the receiver already has (a new chain's base
+    // export); the main file's chunks that are identical in it are left out.
+    uint64_t ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known, ShipSink &sink,
+                           const std::string &base = "");
     // Forget the group's changes up to `sequence` (they are shipped).
     void AckShipped(const std::string &group_key, uint64_t sequence);
     uint64_t ShipSequence();
+    // Whether some objects may be stored only in S3 (once true, it stays so while the store is open).
+    bool HasRemoteObjects() const { return remote_objects; }
     // Forget the process-wide verified chunk cache and every store's cached locations and maps
     // (tests that corrupt stored bytes).
     static void DropCaches();
@@ -278,6 +283,7 @@ class Store {
     bool FindObject(Reader &, const std::string &hash, Location &location);
     // Reads a local object's verified bytes into `out` (CHUNK bytes).
     void ReadObject(const std::string &hash, const Location &location, unsigned char *out);
+    bool ReadLocalObject(Reader &reader, const std::string &hash, unsigned char *out);
     // Copies `chunk`'s bytes [position, position+n) of committed object `hash` to `out`.
     void CopyObject(Reader &, const std::string &hash, const std::string &pool, uint64_t chunk, uint64_t position,
                     uint64_t n, unsigned char *out, const std::map<std::string, SharedBytes> &fetched);
