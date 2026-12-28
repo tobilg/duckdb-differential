@@ -8,9 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
-
-- `SHIP_WAL`: a checkpoint could fail with "Local payload moved during a read" and invalidate the database. This
-  happened when DuckDB wrote several blocks with contents that had been stored before and collected since.
+- `SHIP_WAL`: a transaction that changed more than 256 MiB of table data could not ship
+  (`[differential:busy]`): a new chain sent the changed chunks in its base and again in its first epoch.
+  They now travel only in the base. Checkpoints no longer upload their changes twice either.
 
 ## [1.1.1] - 2026-12-17
 

@@ -573,6 +573,30 @@ int main(int argc, char **argv) {
                     wal = store.FileId("shipped.wal");
                 }
                 store.Sync(main);
+                if (i % 7 == 6) {
+                    // A new chain: the receiver has the base, and gets only what differs from it.
+                    uint64_t captured = 0;
+                    auto root = store.Capture(main, "", captured);
+                    Replica rebased;
+                    rebased.files["shipped"].assign(store.Size(main), 0);
+                    store.Read(main, rebased.files["shipped"].data(), store.Size(main), 0);
+                    rebased.known = {{"shipped", main}};
+                    store.ReadShipDelta("shipped", rebased.known, rebased, root.id);
+                    Require(rebased.chunks == 0, "a chain sent chunks its base has");
+                    // Changes after the capture, a truncation and regrowth (a hole) among them.
+                    if (random() & 1)
+                        store.Truncate(main, Store::ChunkOffset(random() % 12) + random() % 1000);
+                    if (random() & 1)
+                        store.Write(main, block.data(), block.size(), Store::ChunkOffset(6 + random() % 8));
+                    store.Sync(main);
+                    rebased.chunks = 0;
+                    rebased.pending = rebased.files;
+                    store.ReadShipDelta("shipped", rebased.known, rebased, root.id);
+                    rebased.Commit();
+                    std::vector<unsigned char> actual(store.Size(main));
+                    store.Read(main, actual.data(), actual.size(), 0);
+                    Require(rebased.files["shipped"] == actual, "base and delta differ from the file");
+                }
                 if (i % 3 == 0)
                     ship();
             }

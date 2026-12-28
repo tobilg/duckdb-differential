@@ -183,7 +183,10 @@ class Store {
     };
     // The group's named files and their unshipped changes, as published; files whose identity is not
     // `known` (name -> file id) are sent whole. Returns the shipping sequence the delta includes.
-    uint64_t ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known, ShipSink &sink);
+    // `base`: a pinned root of the group's main file the receiver already has (a new chain's base
+    // export); the main file's chunks that are identical in it are left out.
+    uint64_t ReadShipDelta(const std::string &group_key, const std::map<std::string, int64_t> &known, ShipSink &sink,
+                           const std::string &base = "");
     // Forget the group's changes up to `sequence` (they are shipped).
     void AckShipped(const std::string &group_key, uint64_t sequence);
     uint64_t ShipSequence();
