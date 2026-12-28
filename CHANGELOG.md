@@ -10,9 +10,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Scans of a writable branch whose data is only in S3 (a recovered branch, or a joined shared database)
-  use DuckDB's native block prefetch, as attached exports do.
-  
+  use DuckDB's native block prefetch, as attached exports do. This is decided per repository: once
+  one of its databases was joined or recovered from S3, every writable branch of the repository
+  prefetches, with or without the external file cache. `SET storage_block_prefetch = 'NEVER'` turns it
+  off.
+
 ### Fixed
+
+- `SHIP_WAL`: a checkpoint could fail with "Local payload moved during a read" and invalidate the database. This
+  happened when DuckDB wrote several blocks with contents that had been stored before and collected since.
 - `SHIP_WAL`: a transaction that changed more than 256 MiB of table data could not ship
   (`[differential:busy]`): a new chain sent the changed chunks in its base and again in its first epoch.
   They now travel only in the base. Checkpoints no longer upload their changes twice either.

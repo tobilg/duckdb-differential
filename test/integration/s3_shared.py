@@ -123,7 +123,8 @@ SCAN_STATS = ("SELECT metric, value FROM differential_storage_stats() WHERE metr
               "'local_remote_object_read_bytes', 'local_remote_object_ahead_bytes');")
 SCAN = "SELECT sum(length(payload))::BIGINT AS n FROM team.t;"
 scans = {}
-for repository, setting in (('ahead', ''), ('no-ahead', 'SET enable_external_file_cache = false;')):
+NEVER, NO_CACHE = "SET storage_block_prefetch = 'NEVER';", 'SET enable_external_file_cache = false;'
+for repository, setting in (('ahead', ''), ('no-ahead', NO_CACHE), ('never', NEVER), ('never-no-cache', NEVER + NO_CACHE)):
     rows = run(repository, setting + LOCAL + SCAN_STATS + SCAN + SCAN_STATS + SCAN + SCAN_STATS)
     first, second, third = stats(rows[0]), stats(rows[2]), stats(rows[4])
     assert rows[1] == rows[3] == [{'n': 200000 * 64}], rows
@@ -135,6 +136,13 @@ assert max(gets, plain_gets) <= 6, scans  # a few large range requests, not one 
 assert again == plain_again == 0, scans  # the second scan is served from memory
 passed(f'a writer reading its base from S3 prefetches: a cold scan takes {gets} GETs ({plain_gets} without the '
        'external file cache), and the next scan none')
+# Without DuckDB's prefetch the store's own read-ahead does this, when a cache keeps what it fetched.
+(gets, again, ahead), (plain_gets, _, plain_ahead) = scans['never'], scans['never-no-cache']
+assert ahead > 0 and plain_ahead == 0, scans
+assert gets * 2 <= plain_gets, scans  # read-ahead: fewer, larger range requests
+assert again == 0, scans  # the second scan is served by DuckDB's external file cache
+passed(f"with storage_block_prefetch = 'NEVER' the store reads ahead: a cold scan takes {gets} GETs instead of "
+       f'{plain_gets}, and the next scan none (DuckDB external file cache); without a cache to keep it, no read-ahead')
 
 # --- Optimistic head updates -----------------------------------------------------------------
 run('a', LOCAL + "UPDATE team.t SET v = 'a2' WHERE id = 1;")  # local change, not yet a snapshot
