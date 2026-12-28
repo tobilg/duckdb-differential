@@ -643,10 +643,14 @@ consecutive pack slots, verified.
   add the following remote-only chunks to the batch, as for exports. The window starts at the read
   size and doubles to 16 chunks (4 MiB).
 - **What it costs:** chunks fetched ahead are kept only by those caches, and read-ahead is off
-  when neither would keep them. A failed read-ahead batch is retried without the extra chunks. A write over part
-of such a chunk reads it first; whole-chunk writes do not. Locally written chunks are stored as
-usual, so the next export uploads only them. Collection forgets remote-only objects like any
-others.
+  when neither would keep them. A failed read-ahead batch is retried without the extra chunks.
+- **DuckDB's prefetch:** a live file reports itself as remote while the store may hold remote-only
+  objects, so DuckDB (default `storage_block_prefetch = 'REMOTE_ONLY'`) reads adjacent blocks of a
+  row group together, with or without those caches, and the batch above covers them.
+
+A write over part of such a chunk reads it first; whole-chunk writes do not. Locally written chunks
+are stored as usual, so the next export uploads only them. Collection forgets remote-only objects
+like any others.
 
 ### Reading an export
 

@@ -255,8 +255,11 @@ CALL differential_create_snapshot('team');   -- publishes, or fails with branch_
   reads fetch chunks from S3 on demand.
   - Reads use DuckDB's external file cache and, when `differential_remote_cache_size` is set,
     the disk cache. The cache entries are shared with readers of the same exports.
-  - Each scanning thread's sequential reads fetch ahead, in windows that grow to 4 MiB, as for
-    attached exports. There is no read-ahead when neither cache would keep the data.
+  - Scans use DuckDB's native block prefetch, as for attached exports: adjacent blocks of a row
+    group are requested together (see [Caching S3 reads](#caching-s3-reads)).
+  - Below that, each scanning thread's sequential reads fetch ahead, in windows that grow to
+    4 MiB. This is the only read-ahead with `storage_block_prefetch = 'NEVER'`, and it is off when
+    neither cache would keep the data.
 
   A local branch with no changes since its last S3 update moves to the current head. A branch
   with local changes stays where it is.
@@ -496,8 +499,22 @@ a longer follow interval saves only polling, not epoch reads.
 
 S3 export handles enable DuckDB's native block prefetch with the default
 `storage_block_prefetch = 'REMOTE_ONLY'`. `SET storage_block_prefetch = 'NEVER'` disables
-that layer; the extension's own cache-backed read-ahead remains separate. Local handles
-retain DuckDB's local prefetch behavior.
+that layer; the extension's own cache-backed read-ahead remains separate. A writable branch does the
+same while its repository has data that is stored only in S3 (after joining a shared database or
+recovering a shipped branch); otherwise it retains DuckDB's local prefetch behavior.
+
+- **Per repository.** All databases of a repository share one store, so every writable branch of
+  the repository prefetches once one of them was joined or recovered from S3, including branches
+  whose own data is all local.
+- **How long.** From the join or recovery on, for the rest of that DuckDB instance, even when the
+  data has become local meanwhile. Later instances continue while the repository still holds
+  objects imported from S3; they go away as that data is rewritten and collected.
+- **Caches.** Prefetched blocks go to DuckDB's buffer pool. `SET enable_external_file_cache = false`
+  therefore does not turn prefetch off; it turns off that cache and, unless the disk cache is
+  configured, the extension's own read-ahead.
+- **Memory.** DuckDB reads adjacent blocks of a row group's scanned columns together, within
+  `memory_limit`. `SET storage_block_prefetch = 'NEVER'` restores block-by-block reads, for exports
+  too.
 
 Reads of S3 data (exports, branch heads, evicted snapshots) are cached at three levels:
 
