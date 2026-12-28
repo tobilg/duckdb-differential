@@ -8,7 +8,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
-
 - `SHIP_WAL`: a transaction that changed more than 256 MiB of table data could not ship
   (`[differential:busy]`): a new chain sent the changed chunks in its base and again in its first epoch.
   They now travel only in the base. Checkpoints no longer upload their changes twice either.
