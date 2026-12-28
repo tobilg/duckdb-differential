@@ -87,8 +87,8 @@ taken only for external pools.
 
 S3 export handles report themselves as remote to DuckDB, enabling native block prefetch
 under its default `storage_block_prefetch = 'REMOTE_ONLY'`. DuckDB batches adjacent blocks
-before the extension resolves chunks and coalesces S3 ranges. Local files and mutable
-local overlays retain local classification. `NEVER` disables native prefetch; it does not
+before the extension resolves chunks and coalesces S3 ranges. Live local files are classified the same
+way while their store has objects that are only in S3, and as local otherwise. `NEVER` disables native prefetch; it does not
 disable the extension's independent cached S3 read-ahead.
 
 Temporary spill files use a local `temp_directory`. The planner validates explicit SETs,

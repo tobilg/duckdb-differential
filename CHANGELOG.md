@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Scans of a writable branch whose data is only in S3 (a recovered branch, or a joined shared database)
+  use DuckDB's native block prefetch, as attached exports do.
+  
 ### Fixed
 - `SHIP_WAL`: a transaction that changed more than 256 MiB of table data could not ship
   (`[differential:busy]`): a new chain sent the changed chunks in its base and again in its first epoch.
