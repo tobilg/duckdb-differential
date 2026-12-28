@@ -573,6 +573,30 @@ int main(int argc, char **argv) {
                     wal = store.FileId("shipped.wal");
                 }
                 store.Sync(main);
+                if (i % 7 == 6) {
+                    // A new chain: the receiver has the base, and gets only what differs from it.
+                    uint64_t captured = 0;
+                    auto root = store.Capture(main, "", captured);
+                    Replica rebased;
+                    rebased.files["shipped"].assign(store.Size(main), 0);
+                    store.Read(main, rebased.files["shipped"].data(), store.Size(main), 0);
+                    rebased.known = {{"shipped", main}};
+                    store.ReadShipDelta("shipped", rebased.known, rebased, root.id);
+                    Require(rebased.chunks == 0, "a chain sent chunks its base has");
+                    // Changes after the capture, a truncation and regrowth (a hole) among them.
+                    if (random() & 1)
+                        store.Truncate(main, Store::ChunkOffset(random() % 12) + random() % 1000);
+                    if (random() & 1)
+                        store.Write(main, block.data(), block.size(), Store::ChunkOffset(6 + random() % 8));
+                    store.Sync(main);
+                    rebased.chunks = 0;
+                    rebased.pending = rebased.files;
+                    store.ReadShipDelta("shipped", rebased.known, rebased, root.id);
+                    rebased.Commit();
+                    std::vector<unsigned char> actual(store.Size(main));
+                    store.Read(main, actual.data(), actual.size(), 0);
+                    Require(rebased.files["shipped"] == actual, "base and delta differ from the file");
+                }
                 if (i % 3 == 0)
                     ship();
             }
@@ -638,7 +662,31 @@ int main(int argc, char **argv) {
             store.Sync(); // retire nothing more; flush the remaining overlay
             auto deleted = counters[size_t(Counter::LocalSegmentsDeleted)].load();
             auto compacted = counters[size_t(Counter::LocalSegmentBytesCompacted)].load();
-            store.CollectSegments(64ull * 1024 * 1024);
+            // Compaction runs right after a long read took its metadata snapshot. The read must follow the
+            // moved objects: starting over for each would never finish while segments keep moving.
+            struct Moving : Store::ShipSink {
+                Store &store;
+                std::vector<unsigned char> bytes;
+                int starts = 0;
+                explicit Moving(Store &store) : store(store) {}
+                void Reset() override { ++starts; }
+                void Group(const std::vector<Store::ShipFile> &) override {
+                    Store::DropCaches();
+                    store.CollectSegments(64ull * 1024 * 1024);
+                }
+                void File(const Store::ShipFile &file, bool) override { bytes.assign(file.size, 0); }
+                void Chunk(const Store::ShipFile &, uint64_t chunk, const std::string &, const SharedBytes &data) override {
+                    if (!data)
+                        return;
+                    auto offset = chunk ? Store::ChunkOffset(chunk) : 0;
+                    auto end = std::min<uint64_t>(bytes.size(), Store::ChunkOffset(chunk + 1));
+                    std::copy_n(data->begin(), end - offset, bytes.begin() + int64_t(offset));
+                }
+                void Tail(const Store::ShipFile &, uint64_t, const std::vector<unsigned char> &) override {}
+            } moving(store);
+            store.ReadShipDelta("churn", {}, moving);
+            Require(moving.starts == 1, "a read started over after compaction moved its objects");
+            Require(moving.bytes == expected, "a read during compaction returned other bytes");
             Require(counters[size_t(Counter::LocalSegmentsDeleted)].load() > deleted, "no segment collected");
             Require(counters[size_t(Counter::LocalSegmentBytesCompacted)].load() >= compacted + 4 * Store::CHUNK,
                     "sparse segment not compacted");
