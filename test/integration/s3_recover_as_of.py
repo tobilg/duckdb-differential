@@ -3,15 +3,18 @@
 
 Recovers a shipped branch as of the moment after every acknowledged commit, across chains and a
 failover of the writer. Then follows the history through remote collection: a condemned state is still
-recovered and stays readable once its data is deleted, a deleted one is refused (never replaced by an
+recovered and stays readable once its data is deleted, whether or not the repository knew of the
+condemnation before, a deleted one is refused (never replaced by an
 older state), and an interrupted collection leaves no chain that looks whole."""
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
 from evidence import evidence_path
+from minio_server import get_object
 from paths import EXTENSION
 from stock_capi import Host
 
@@ -143,9 +146,24 @@ def collection(code=0, **env):
     return int(r.stdout) if code == 0 else None
 
 
-assert collection() == 0
+# In records of a few keys: whatever cutoff falls between them, a chain loses its first epoch first.
+assert collection(DIFFERENTIAL_TEST_RECORD_KEYS='3') == 0
+connection = sqlite3.connect(f"file:{base / 'collector' / 'engine.sqlite'}?mode=ro", uri=True)
+records = [key for key, in connection.execute('SELECT key FROM remote_gc_records ORDER BY key')]
+connection.close()
+order = []  # 0: a first epoch, 1: another epoch, 2: descriptors, index pages and packs
+for record in records:  # named by time
+    for key in get_object(endpoint, os.environ, 'differential-sdk-test', f'as-of-test/{record}').decode().split()[1:]:
+        order.append(2 if '/log/' not in key else 0 if key.endswith('/9999999999') else 1)
+assert len(records) > 5 and set(order) == {0, 1, 2} and order == sorted(order), (len(records), order)
+passed('first epochs are condemned before the other epochs, and epochs before their bases')
 condemned = [(check(q, at), at) for at in history[:taken:3]]
 passed(f'{len(condemned)} condemned states recovered')
+# A repository that knows the condemnation records before it recovers.
+informed, k = open_host('informed')
+k(f"SELECT count(*) FROM differential_cleanup_remote_files('{LOCATION}', dry_run => true, {S3_ARGS})")
+known = [(check(k, at), at) for at in history[1:taken:3]]
+informed.close()
 # The second one dies after deleting the first epochs of the superseded chains, before their other objects.
 collection(code=86, DIFFERENTIAL_CONTROL_CRASH='collected_first_epochs')
 for at in history[:taken:4]:
@@ -157,6 +175,11 @@ host, q = open_host('recovered')
 for name, at in condemned:
     assert state(q, name) == at[1], (name, at)
 passed('databases recovered from condemned states stay readable after their data was deleted')
+informed, k = open_host('informed')
+for name, at in known:
+    assert state(k, name) == at[1], (name, at)
+informed.close()
+passed('also in a repository that knew of the condemnation before it recovered them')
 for at in history[:taken:4]:
     fails(q, 'gone', at[0], 'the earliest one still in S3 is from')
 check(q, history[-1])

@@ -66,11 +66,10 @@ int main() {
         Check(control.RemoteOnlyPacks(provider) == std::set<std::string> {pack_key(condemned_pack)},
               "S3-only objects are not collection roots");
 
-        // A record that cannot be completed yet: exports stop reusing the pack at once, and the
-        // location an S3-only object reads stays.
+        // Exports stop reusing a condemned pack at once, and the location an S3-only object reads stays.
         std::string record = "gc/condemned/00000000000000000500-" + std::string(64, 'a');
-        control.RecordCondemnation(provider, record, 500, {pack_key(condemned_pack)}, false);
-        Check(!control.KnownCondemnation(provider, record), "an incomplete record was marked learned");
+        control.RecordCondemnation(provider, record, 500, {pack_key(condemned_pack), "dbs/" + pool + "/indexes/" + condemned_pack});
+        Check(control.KnownCondemnation(provider, record), "the record is not learned");
         Check(control.Condemned(provider, pack_key(condemned_pack)), "condemned pack not recorded");
         Check(control.FindRemoteChunks(provider, {local, remote}, true).empty(), "an export may reuse a condemned pack");
         auto readable = control.FindRemoteChunks(provider, {local, remote});
@@ -78,17 +77,16 @@ int main() {
         Check(!control.RemoteVerified(provider, pack_key(condemned_pack), condemned_pack, 2 * Store::CHUNK),
               "a condemned object's upload verification survived");
 
-        // The S3-only object is copied locally, then the record completes.
-        auto objects = control.RemoteOnlyObjectsIn(provider, {pack_key(condemned_pack)});
-        Check(objects == std::vector<std::string> {remote}, "S3-only objects of a condemned pack");
+        // The S3-only object is to be copied until it is stored locally, however long the record is known.
+        Check(control.CondemnedRemoteObjects(provider) == std::vector<std::string> {remote},
+              "S3-only objects of a condemned pack");
         control.MaterializeRemoteObjects({{remote, std::make_shared<const Bytes>(b)}});
         Check(control.RemoteOnlyPacks(provider).empty(), "materialized object still read from S3");
         Check(store->Object(remote)->at(0) == 'b', "materialized object bytes");
-        control.RecordCondemnation(provider, record, 500, {pack_key(condemned_pack)}, true);
-        Check(control.KnownCondemnation(provider, record), "completed record not learned");
+        Check(control.CondemnedRemoteObjects(provider).empty(), "a copied object is copied again");
         // An earlier condemnation of the same key wins.
         control.RecordCondemnation(provider, "gc/condemned/00000000000000000300-" + std::string(64, 'b'), 300,
-                                   {pack_key(condemned_pack)}, true);
+                                   {pack_key(condemned_pack)});
         Check(control.Condemnations(provider).at(pack_key(condemned_pack)) == 300, "earliest condemnation not kept");
 
         // A deleted pack is forgotten; a fresh upload is reusable again.

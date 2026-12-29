@@ -67,51 +67,46 @@ def create_bucket(endpoint, env, bucket, region='us-east-1'):
             time.sleep(.5)
 
 
-def _put_bucket(endpoint, env, bucket, region):
-    """PUT /<bucket> signed with AWS Signature Version 4 (path style)."""
-    host = endpoint.split('://', 1)[1]
+def _signed(method, endpoint, env, path, region, payload=hashlib.sha256(b'').hexdigest()):
+    """Headers of a request signed with AWS Signature Version 4 (path style, no query)."""
     now = datetime.datetime.now(datetime.timezone.utc)
     stamp, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
-    payload = hashlib.sha256(b'').hexdigest()
-    headers = {'host': host, 'x-amz-content-sha256': payload, 'x-amz-date': stamp}
+    headers = {'host': endpoint.split('://', 1)[1], 'x-amz-content-sha256': payload, 'x-amz-date': stamp}
     signed = ';'.join(sorted(headers))
-    canonical = '\n'.join(['PUT', f'/{bucket}', '', ''.join(f'{k}:{headers[k]}\n' for k in sorted(headers)), signed,
-                           payload])
+    canonical = '\n'.join([method, path, '', ''.join(f'{k}:{headers[k]}\n' for k in sorted(headers)), signed, payload])
     scope = f'{day}/{region}/s3/aws4_request'
     to_sign = '\n'.join(['AWS4-HMAC-SHA256', stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
     key = ('AWS4' + env['AWS_SECRET_ACCESS_KEY']).encode()
     for part in (day, region, 's3', 'aws4_request'):
         key = hmac.new(key, part.encode(), hashlib.sha256).digest()
     signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-    request = urllib.request.Request(f'{endpoint}/{bucket}', method='PUT', headers={
-        'x-amz-content-sha256': payload, 'x-amz-date': stamp,
-        'Authorization': f"AWS4-HMAC-SHA256 Credential={env['AWS_ACCESS_KEY_ID']}/{scope}, SignedHeaders={signed}, "
-                         f'Signature={signature}'})
+    return {'x-amz-content-sha256': payload, 'x-amz-date': stamp,
+            'Authorization': f"AWS4-HMAC-SHA256 Credential={env['AWS_ACCESS_KEY_ID']}/{scope}, SignedHeaders={signed}, "
+                             f'Signature={signature}'}
+
+
+def _put_bucket(endpoint, env, bucket, region):
+    """PUT /<bucket>."""
+    request = urllib.request.Request(f'{endpoint}/{bucket}', method='PUT',
+                                     headers=_signed('PUT', endpoint, env, f'/{bucket}', region))
     with urllib.request.urlopen(request, timeout=10) as response:
         assert response.status == 200, response.status
 
 
+def get_object(endpoint, env, bucket, key, region='us-east-1'):
+    """GET /<bucket>/<key>."""
+    request = urllib.request.Request(f'{endpoint}/{bucket}/{key}',
+                                     headers=_signed('GET', endpoint, env, f'/{bucket}/{key}', region))
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read()
+
+
 def put_object(endpoint, env, bucket, key, path, region='us-east-1'):
     """PUT /<bucket>/<key> with the file's bytes (SigV4, unsigned payload; benchmarks only)."""
-    host = endpoint.split('://', 1)[1]
-    now = datetime.datetime.now(datetime.timezone.utc)
-    stamp, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
-    payload = 'UNSIGNED-PAYLOAD'
-    headers = {'host': host, 'x-amz-content-sha256': payload, 'x-amz-date': stamp}
-    signed = ';'.join(sorted(headers))
-    canonical = '\n'.join(['PUT', f'/{bucket}/{key}', '', ''.join(f'{k}:{headers[k]}\n' for k in sorted(headers)),
-                           signed, payload])
-    scope = f'{day}/{region}/s3/aws4_request'
-    to_sign = '\n'.join(['AWS4-HMAC-SHA256', stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
-    signing = ('AWS4' + env['AWS_SECRET_ACCESS_KEY']).encode()
-    for part in (day, region, 's3', 'aws4_request'):
-        signing = hmac.new(signing, part.encode(), hashlib.sha256).digest()
-    signature = hmac.new(signing, to_sign.encode(), hashlib.sha256).hexdigest()
+    headers = _signed('PUT', endpoint, env, f'/{bucket}/{key}', region, 'UNSIGNED-PAYLOAD')
     size = os.path.getsize(path)
     with open(path, 'rb') as body:
-        request = urllib.request.Request(f'{endpoint}/{bucket}/{key}', data=body, method='PUT', headers={
-            'x-amz-content-sha256': payload, 'x-amz-date': stamp, 'Content-Length': str(size),
-            'Authorization': f"AWS4-HMAC-SHA256 Credential={env['AWS_ACCESS_KEY_ID']}/{scope}, "
-                             f'SignedHeaders={signed}, Signature={signature}'})
+        request = urllib.request.Request(f'{endpoint}/{bucket}/{key}', data=body, method='PUT',
+                                         headers={**headers, 'Content-Length': str(size)})
         with urllib.request.urlopen(request, timeout=600) as response:
             assert response.status == 200, response.status

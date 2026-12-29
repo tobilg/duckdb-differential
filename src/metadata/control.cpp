@@ -1848,7 +1848,7 @@ bool Control::KnownCondemnation(const std::string &provider, const std::string &
     return q.Step();
 }
 void Control::RecordCondemnation(const std::string &provider, const std::string &record, int64_t at,
-                                 const std::vector<std::string> &keys, bool learned) {
+                                 const std::vector<std::string> &keys) {
     std::lock_guard<std::recursive_mutex> guard(store->mutex);
     Transaction tx(store->db);
     Query known(store->db, "SELECT 1 FROM remote_gc_records WHERE provider_id=? AND key=?");
@@ -1884,8 +1884,7 @@ void Control::RecordCondemnation(const std::string &provider, const std::string 
             .Text(3, pack)
             .Run();
     }
-    if (learned)
-        Query(store->db, "INSERT INTO remote_gc_records VALUES(?,?)").Text(1, provider).Text(2, record).Run();
+    Query(store->db, "INSERT INTO remote_gc_records VALUES(?,?)").Text(1, provider).Text(2, record).Run();
     tx.Commit();
 }
 std::map<std::string, int64_t> Control::Condemnations(const std::string &provider) {
@@ -1930,20 +1929,18 @@ std::set<std::string> Control::RemoteOnlyPacks(const std::string &provider) {
     });
     return result;
 }
-std::vector<std::string> Control::RemoteOnlyObjectsIn(const std::string &provider, const std::set<std::string> &packs) {
+std::vector<std::string> Control::CondemnedRemoteObjects(const std::string &provider) {
     std::vector<std::string> result;
     store->WithReader([&](Reader &reader) {
-        for (auto &key : packs) {
-            std::string pool, pack;
-            if (!PackKey(key, pool, pack))
-                continue;
-            Query q(reader.db, reader.Statement("SELECT c.hash FROM remote_chunks c JOIN remote_objects r ON "
-                                                "r.hash=c.hash JOIN objects o ON o.hash=c.hash AND o.segment IS NULL "
-                                                "WHERE c.provider_id=? AND c.pool=? AND c.pack=?"));
-            q.Text(1, provider).Text(2, pool).Text(3, pack);
-            while (q.Step())
-                result.push_back(q.Text(0));
-        }
+        // From the condemned packs, not from the objects: a recovered database may have millions of them.
+        // Pack keys are "dbs/<uuid>/packs/<sha256>".
+        Query q(reader.db, "SELECT c.hash FROM remote_condemned d CROSS JOIN remote_chunks c ON "
+                           "c.provider_id=d.provider_id AND c.pool=substr(d.key,5,36) AND c.pack=substr(d.key,48) "
+                           "CROSS JOIN remote_objects r ON r.hash=c.hash CROSS JOIN objects o ON o.hash=c.hash "
+                           "WHERE d.provider_id=? AND substr(d.key,41,7)='/packs/' AND o.segment IS NULL");
+        q.Text(1, provider);
+        while (q.Step())
+            result.push_back(q.Text(0));
     });
     return result;
 }

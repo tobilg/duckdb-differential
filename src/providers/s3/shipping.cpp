@@ -1131,7 +1131,8 @@ RecoveredBranch RecoverBranch(Control &control, const std::string &provider_id, 
         }
     }
     store.Sync();
-    // An earlier state's data may already be condemned: copy that part before it is deleted.
+    // An earlier state's data may already be condemned, also by records this repository knows: copy that
+    // part before it is deleted.
     if (as_of)
         SyncCondemned(control, provider_id);
     RecoveredBranch result;

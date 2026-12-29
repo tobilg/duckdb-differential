@@ -16,7 +16,8 @@
 // never references a condemned pack (an identical new pack is laid out differently). A pack
 // condemned after that last check is reachable through the export's commit record by the time a
 // collection could delete it. Repositories whose live files read objects only from S3 (shared
-// writers' base snapshots) copy objects of condemned packs locally when they learn the record.
+// writers' base snapshots, recovered databases) copy objects of condemned packs locally at every
+// synchronization of the records, and so also when the objects were imported after the record was learned.
 #include "s3_internal.hpp"
 #include "differential_hooks.hpp"
 #include "differential_s3.hpp"
@@ -32,6 +33,7 @@ namespace {
 constexpr const char *RECORDS = "gc/condemned/";
 constexpr const char *RECORD_FORMAT = "differential-condemned-v1";
 constexpr size_t RECORD_KEYS = 8000;            // keys per record: below 1 MiB
+constexpr size_t RESCUE_OBJECTS = 256;           // S3-only objects copied at a time: 64 MiB
 constexpr uint64_t RECORD_LIMIT = 1024 * 1024;
 constexpr uint64_t DESCRIPTOR_LIMIT = 1024 * 1024;
 std::atomic<uint64_t> condemned_objects{0}, deleted_objects{0}, deleted_bytes{0}, rescued_objects{0},
@@ -139,28 +141,26 @@ std::set<std::string> SyncCondemned(Control &control, const std::string &provide
         if (!RecordName(key, hash) || control.KnownCondemnation(provider_id, key))
             return;
         auto keys = DecodeRecord(provider->ReadObject(key, RECORD_LIMIT, hash));
-        control.RecordCondemnation(provider_id, key, modified, keys, false);
+        control.RecordCondemnation(provider_id, key, modified, keys);
         learned.insert(keys.begin(), keys.end());
-        // Local objects read only from S3 must not depend on a condemned pack: copy them first. On
-        // failure the record is read again at the next synchronization.
-        std::set<std::string> packs;
-        for (auto &condemned : keys)
-            if (DataKind(condemned) == Kind::Pack)
-                packs.insert(condemned);
-        auto objects = control.RemoteOnlyObjectsIn(provider_id, packs);
+    });
+    // Local objects read only from S3 must not depend on a condemned pack: copy them. The pack may be
+    // in a record learned long ago, when the objects were imported since (a recovery, a restore) or an
+    // earlier copy failed.
+    auto objects = control.CondemnedRemoteObjects(provider_id);
+    for (size_t i = 0; i < objects.size(); i += RESCUE_OBJECTS) {
+        auto end = std::min(objects.size(), i + RESCUE_OBJECTS);
         try {
-            if (!objects.empty()) {
-                control.MaterializeRemoteObjects(FetchRemoteObjects(control, objects));
-                rescued_objects += objects.size();
-            }
+            control.MaterializeRemoteObjects(
+                FetchRemoteObjects(control, {objects.begin() + int64_t(i), objects.begin() + int64_t(end)}));
+            rescued_objects += end - i;
         } catch (const std::exception &error) {
             ++rescue_failures;
-            RecordError("copying " + std::to_string(objects.size()) +
+            RecordError("copying " + std::to_string(objects.size() - i) +
                         " S3-only objects out of condemned packs failed: " + error.what());
-            return;
+            break;
         }
-        control.RecordCondemnation(provider_id, key, modified, {}, true);
-    });
+    }
     return learned;
 }
 
@@ -394,13 +394,21 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
     // Descriptors first, then index pages, then packs: a partial run never leaves a descriptor
     // whose pages are gone while it was still deletable on its own.
     // Of a chain, the first epoch goes first: one that still has it is whole (recovery as of a time).
-    auto first_epoch = [](const std::string &key) { return HashOf(key) == "9999999999"; };
+    auto order = [](const std::string &key) -> size_t {
+        switch (DataKind(key)) {
+        case Kind::Log:
+            return HashOf(key) == "9999999999" ? 0 : 1;
+        case Kind::Descriptor:
+            return 2;
+        case Kind::Index:
+            return 3;
+        default:
+            return 4;
+        }
+    };
     std::vector<std::vector<std::string>> batches(5);
-    for (auto &key : deletable) {
-        auto kind = DataKind(key);
-        batches[kind == Kind::Log ? (first_epoch(key) ? 0 : 1) : kind == Kind::Descriptor ? 2 : kind == Kind::Index ? 3 : 4]
-            .push_back(key);
-    }
+    for (auto &key : deletable)
+        batches[order(key)].push_back(key);
     for (auto &batch : batches) {
         ParallelTasks(batch.size(), width, [&](size_t i) { provider->DeleteImmutable(batch[i]); });
         control.ForgetRemoteObjects(provider_id, batch);
@@ -409,10 +417,17 @@ RemoteCollection CollectRemote(Control &control, const std::string &provider_id,
             Failpoint("DIFFERENTIAL_CONTROL_CRASH", "collected_first_epochs");
     }
     deleted_bytes += uint64_t(result.deleted_bytes);
-    // Condemn the newly unreachable objects; the records' S3 times start their grace periods.
-    for (size_t i = 0; i < fresh.size(); i += RECORD_KEYS) {
+    // Condemn the newly unreachable objects; the records' S3 times start their grace periods. Records
+    // are written in the order of deletion: a later cutoff between two of them must not delete a base's
+    // packs, or a later epoch, before the first epoch of the chain.
+    std::stable_sort(fresh.begin(), fresh.end(),
+                     [&](const std::string &a, const std::string &b) { return order(a) < order(b); });
+    size_t record_keys = RECORD_KEYS;
+    if (auto smaller = Hook("DIFFERENTIAL_TEST_RECORD_KEYS"))
+        record_keys = std::stoul(smaller);
+    for (size_t i = 0; i < fresh.size(); i += record_keys) {
         std::vector<std::string> keys(fresh.begin() + int64_t(i),
-                                      fresh.begin() + int64_t(std::min(fresh.size(), i + RECORD_KEYS)));
+                                      fresh.begin() + int64_t(std::min(fresh.size(), i + record_keys)));
         auto bytes = EncodeRecord(keys);
         auto now = std::to_string(Control::Now());
         UploadImmutable(control, *provider, RECORDS + std::string(20 - now.size(), '0') + now + "-" + Sha256(bytes),

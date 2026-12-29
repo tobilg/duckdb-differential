@@ -689,7 +689,7 @@ export into it, because index pages reference packs of any database there.
   list.
 - **Phase 1, condemn.** Shipping epochs of superseded chains, and packs, index pages and descriptors that
   are unreachable and last modified before the cutoff, are written to records `gc/condemned/<20-digit microseconds>-<sha256>`
-  (create-only, named by their content's SHA-256, at most 8000 keys each):
+  (create-only, named by their content's SHA-256, at most 8000 keys each, in the order of deletion below):
   ```
   differential-condemned-v1
   <key>
@@ -711,8 +711,8 @@ condemned meanwhile). A pack condemned after that last check is reachable throug
 commit record long before any collection may delete it. Index pages and descriptors are deleted
 only when no export could produce them again. Learning a record also forgets upload verifications
 of its keys and, for packs, the recorded locations of chunks (except those a local S3-only object
-still reads; such objects are first copied locally). A record whose copies fail is read again at
-the next synchronization.
+still reads). Each synchronization then copies the local S3-only objects of all condemned packs, also
+of packs in records learned earlier: a database may be recovered later, and a failed copy is repeated.
 
 ## Continuous WAL shipping
 
@@ -786,7 +786,7 @@ epochs to the new database's files. With `as_of` it lists all epochs of the bran
 finds the newest chain whose epoch 0 has a `published_at` at or before that time (a binary search),
 then applies its epochs up to that time. Chains count from the newest one down to the first that
 lacks epoch 0 or whose number is missing: what is older was collected. Finally it learns the
-condemnation records, which copies data of the recovered state out of condemned packs.
+condemnation records and copies the recovered state's data out of packs that are condemned by then.
 
 **Followers** (`FOLLOW true`) keep an in-memory image of base plus applied epochs, served read-only as
 `diff://follow/<id>` (main file: changed chunks over the base export; WAL files from memory). A state
