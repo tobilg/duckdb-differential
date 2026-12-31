@@ -7,8 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `differential_recover_branch(..., as_of => <time>)` recovers the last state of a shipped branch at or
+  before a time into a new database, from any chain remote collection has not deleted, and returns
+  `shipped_at`.
+
 ### Changed
 
+- Remote collection condemns the epochs of a superseded shipping chain without waiting for them to reach
+  `older_than`, and deletes a chain's first epoch before the rest. They are still deleted only once
+  condemned for that long.
 - Scans of a writable branch whose data is only in S3 (a recovered branch, or a joined shared database)
   use DuckDB's native block prefetch, as attached exports do. This is decided per repository: once
   one of its databases was joined or recovered from S3, every writable branch of the repository

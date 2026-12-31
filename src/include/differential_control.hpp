@@ -382,9 +382,8 @@ class Control {
     bool KnownCondemnation(const std::string &provider, const std::string &record);
     // Apply a record (S3 LastModified `at`, microseconds): exports stop reusing its objects, their
     // upload verifications are forgotten, and pack locations no local object still reads are dropped.
-    // `learned`: the record is done (its S3-only local objects were copied) and is not read again.
     void RecordCondemnation(const std::string &provider, const std::string &record, int64_t at,
-                            const std::vector<std::string> &keys, bool learned);
+                            const std::vector<std::string> &keys);
     // Every condemned key of the location, with its earliest condemnation time.
     std::map<std::string, int64_t> Condemnations(const std::string &provider);
     bool Condemned(const std::string &provider, const std::string &key);
@@ -392,8 +391,8 @@ class Control {
     // packs of local objects stored only in S3 (read on demand).
     std::vector<std::string> LiveExportDescriptors(const std::string &provider);
     std::set<std::string> RemoteOnlyPacks(const std::string &provider);
-    // Local objects stored only in S3 whose recorded pack is one of `packs` (pack keys).
-    std::vector<std::string> RemoteOnlyObjectsIn(const std::string &provider, const std::set<std::string> &packs);
+    // Local objects stored only in S3 whose recorded pack is condemned, pack by pack.
+    std::vector<std::string> CondemnedRemoteObjects(const std::string &provider);
     // Store the verified bytes of remote-only objects locally (they stop depending on S3).
     void MaterializeRemoteObjects(const std::map<std::string, SharedBytes> &objects);
     // Objects this collection deleted from S3: forget their verifications and pack locations.

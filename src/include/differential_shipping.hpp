@@ -102,13 +102,17 @@ std::optional<Epoch> ReadEpoch(S3Provider &, const std::string &database, const 
 // identities, for a failover of the writer) whose branch is the shipped state of `branch_name` of
 // database `database` in S3 location `provider`: the newest chain's base, imported without
 // downloading, plus every consecutive verified epoch. DuckDB replays the WAL at the first ATTACH.
+// With `as_of` (microseconds): the last state published at or before that time instead, from any chain
+// remote collection has not deleted. Only as a new database: the shipped branch is left alone.
 struct RecoveredBranch {
     std::string database, branch;
     int64_t chain = 0, epoch = 0;
     uint64_t sequence = 0;
+    int64_t published_at = 0; // when its writer shipped the recovered state, in microseconds
 };
 RecoveredBranch RecoverBranch(Control &, const std::string &provider, const std::string &database,
-                              const std::string &branch_name, const std::string &name, bool same_identity);
+                              const std::string &branch_name, const std::string &name, bool same_identity,
+                              std::optional<int64_t> as_of = {});
 
 // Followers: an immutable image of a shipped state (base export plus applied epochs), served
 // read-only as diff://follow/<id> (the main file) and diff://follow/<id>.wal (WAL files).
