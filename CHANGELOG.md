@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Remote collection condemned data in use when the export that referenced it was published while the
+  collection ran. The data was not deleted while in use, but as soon as the export was superseded instead
+  of a grace period later.
 - `SHIP_WAL`: a checkpoint could fail with "Local payload moved during a read" and invalidate the database. This
   happened when DuckDB wrote several blocks with contents that had been stored before and collected since.
 - `SHIP_WAL`: a transaction that changed more than 256 MiB of table data could not ship
